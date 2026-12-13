@@ -68,18 +68,11 @@ jobs:
             relevant: ${{ env.RELEVANT_PATHS }}
 
   build-mobile:
-    strategy:
-      fail-fast: true
-      matrix:
-        ARCH: ${{ fromJSON(needs.pre_job.outputs.full_build == 'true' && '["aarch64", "armv7", "i686", "x86_64"]' || '["aarch64"]') }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
-      NAME: easytier
-      TARGET: ${{ matrix.ARCH == 'armv7' && 'armv7-linux-androideabi' || format('{0}-linux-android', matrix.ARCH) }}
-      ARCH: ${{ matrix.ARCH }}
-      OSS_BUCKET: ${{ secrets.ALIYUN_OSS_BUCKET }}
+      TARGET: aarch64-linux-android
     needs: pre_job
-    if: needs.pre_job.outputs.should_skip != 'true'    
+    if: needs.pre_job.outputs.should_skip != 'true'
     steps:
       - uses: actions/checkout@v5
 
@@ -130,30 +123,22 @@ jobs:
         if: needs.pre_job.outputs.full_build == 'true'
         run: |
           cd easytier-gui
-          pnpm tauri android build --apk --target "$ARCH" --split-per-abi
+          pnpm tauri android build --apk --target aarch64 --split-per-abi
 
-      - name: Collect artifact
+      - name: Verify signed arm64-v8a APK
         if: needs.pre_job.outputs.full_build == 'true'
         run: |
-          mkdir -p ./artifacts/objects/
-          mv easytier-gui/src-tauri/gen/android/app/build/outputs/apk/*/release/*.apk ./artifacts/objects/
-          
-          if [[ $GITHUB_REF_TYPE =~ ^tag$ ]]; then
-            TAG=$GITHUB_REF_NAME
-          else
-            TAG=$GITHUB_SHA
-          fi
-
-          mv ./artifacts/objects/* ./artifacts/
-          rm -rf ./artifacts/objects/
+          apk=easytier-gui/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify "$apk"
+          unzip -Z1 "$apk" | grep -E '^lib/arm64-v8a/.*\.so$'
 
       - name: Archive artifact
         if: needs.pre_job.outputs.full_build == 'true'
         uses: actions/upload-artifact@v5
         with:
-          name: easytier-mobile-android-${{ matrix.ARCH }}
-          path: |
-            ./artifacts/*
+          name: easytier-mobile-android-aarch64
+          path: easytier-gui/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk
+          if-no-files-found: error
 
   mobile-result:
     runs-on: ubuntu-latest

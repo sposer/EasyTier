@@ -4,6 +4,7 @@ const { execFile } = require('node:child_process');
 const { createHash } = require('node:crypto');
 const { promisify } = require('node:util');
 
+const { selectArtifacts } = require('./validate-release-builds.js');
 const exec = promisify(execFile);
 
 const workflows = ['core', 'gui', 'mobile', 'test'];
@@ -89,23 +90,7 @@ async function prepare({ github, context, core, sha }) {
     }
     runs.push(run);
     if (workflow === 'test') continue;
-    const uploaded = await github.paginate(github.rest.actions.listWorkflowRunArtifacts, {
-      ...repository, run_id: run.id, per_page: 100,
-    });
-    // Reruns can retain same-name artifacts from earlier attempts. Select the
-    // newest ID, matching download-artifact's latest:true lookup.
-    const byName = new Map();
-    for (const artifact of uploaded) {
-      if (!/^(easytier-[\w.-]+|Easytier-Magisk)$/.test(artifact.name)) continue;
-      if (!byName.has(artifact.name) || artifact.id > byName.get(artifact.name).id) {
-        byName.set(artifact.name, artifact);
-      }
-    }
-    const files = [...byName.values()];
-    if (!files.length || files.some(artifact => artifact.expired)) {
-      throw new Error(`${workflow}: build artifacts are missing or expired.`);
-    }
-    artifacts[workflow] = files.map(artifact => ({ id: artifact.id, name: artifact.name }));
+    artifacts[workflow] = await selectArtifacts(github, repository, workflow, run.id);
   }
 
   // Version releases may be published by a maintainer from a bot-created draft,
@@ -149,12 +134,9 @@ async function packageAssets({ build, source, directory }) {
       if (!files.length) throw new Error(`Empty artifact: ${artifact.name}`);
       if (workflow === 'core') {
         const name = `${artifact.name}-${build.version}.zip`;
-        await exec('chmod', ['-R', '755', artifactPath]);
-        // Match release.yml: only Magisk has its files at the ZIP root.
-        const magisk = artifact.name === 'Easytier-Magisk';
-        await exec('zip', ['-qr', path.join(directory, name), magisk ? '.' : artifact.name], {
-          cwd: magisk ? artifactPath : path.resolve(source),
-        });
+        await exec(process.platform === 'win32' ? 'python' : 'python3', [
+          '-X', 'utf8', path.join(__dirname, 'package-cli.py'), artifactPath, path.join(directory, name),
+        ]);
         assets.push(name);
       } else {
         for (const file of files) {

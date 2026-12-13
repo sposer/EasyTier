@@ -29,7 +29,6 @@ module.exports = async ({ github, context, core, sleep = setTimeout }) => {
         ref: branch.name,
         // This API version returns the dispatched run ID.
         headers: { 'X-GitHub-Api-Version': '2026-03-10' },
-        ...(workflow === 'core.yml' ? { inputs: { sign_windows: false } } : {}),
       });
       pending.set(workflow, { id: run.workflow_run_id, attempt: 1 });
       core.info(`${workflow}: dispatched ${run.html_url} for ${branch.name}.`);

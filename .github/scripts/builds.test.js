@@ -52,8 +52,7 @@ test('first nightly builds every workflow on an existing main branch', async () 
   assert.equal(await f.run(), 'new');
   assert.deepEqual(f.dispatched.map(run => run.workflow_id), workflows);
   assert.ok(f.dispatched.every(run => run.ref === 'main'));
-  assert.deepEqual(f.dispatched[0].inputs, { sign_windows: false });
-  assert.ok(f.dispatched.slice(1).every(run => !run.inputs));
+  assert.ok(f.dispatched.every(run => !run.inputs));
   assert.deepEqual(f.inspected.map(run => run.workflow), workflows);
   assert.ok(f.inspected.every(run => run.dispatched === 4));
 });
@@ -146,13 +145,21 @@ function releaseRuns() {
     event: 'workflow_dispatch',
     head_branch: 'main',
     head_sha: 'same',
+    updated_at: '2026-10-01T00:00:00Z',
+    artifacts: {
+      'core.yml': ['easytier-linux-x86_64', 'easytier-windows-x86_64', 'easytier-web-dashboard'],
+      'gui.yml': ['easytier-gui-windows-x86_64'],
+      'mobile.yml': ['easytier-mobile-android-aarch64'],
+    }[workflow].map((name, id) => ({ name, id })),
   }));
 }
 
 async function release(runs) {
   const github = {
+    paginate: async (_, { run_id }) => runs[run_id - 1].artifacts,
     rest: {
       actions: {
+        listWorkflowRunArtifacts() {},
         async getWorkflowRun({ run_id }) {
           return { data: runs[run_id - 1] };
         },
@@ -162,8 +169,22 @@ async function release(runs) {
   return validate({ github, context, core });
 }
 
-test('release accepts successful full builds from one commit', async () => {
-  await release(releaseRuns());
+test('release selects only the four publishable artifacts and the last build timestamp', async () => {
+  const runs = releaseRuns();
+  runs[1].updated_at = '2026-10-02T01:00:00+01:00';
+  const { commit, builtAt, artifacts } = await release(runs);
+  assert.equal(commit, 'same');
+  assert.equal(builtAt, '2026-10-02T00:00:00.000Z');
+  assert.deepEqual(Object.values(artifacts).flat().map(item => item.name), [
+    'easytier-linux-x86_64', 'easytier-windows-x86_64',
+    'easytier-gui-windows-x86_64', 'easytier-mobile-android-aarch64',
+  ]);
+});
+
+test('release rejects an incomplete Core matrix even with a dashboard artifact', async () => {
+  const runs = releaseRuns();
+  runs[0].artifacts.splice(1, 1);
+  await assert.rejects(release(runs), /easytier-windows-x86_64/);
 });
 
 test('release accepts full builds triggered by a release branch push', async () => {

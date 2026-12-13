@@ -29,8 +29,8 @@ function fixture() {
       event: 'workflow_dispatch', conclusion: 'success', html_url: `run/${index + 1}`,
     }])),
     artifacts: {
-      1: [{ id: 10, name: 'easytier-linux-x86_64' }, { id: 11, name: 'Easytier-Magisk' },
-        { id: 12, name: 'signpath-unsigned-windows-x86_64' }],
+      1: [{ id: 10, name: 'easytier-linux-x86_64' }, { id: 11, name: 'easytier-windows-x86_64' },
+        { id: 12, name: 'easytier-web-dashboard' }],
       2: [{ id: 20, name: 'easytier-gui-windows-x86_64' }],
       3: [{ id: 30, name: 'easytier-mobile-android-aarch64' }],
     },
@@ -232,8 +232,8 @@ async function packageFiles(t, f) {
   const source = path.join(root, 'artifacts');
   const directory = path.join(root, 'assets');
   const contents = {
-    'easytier-linux-x86_64': ['easytier-core'],
-    'Easytier-Magisk': ['module.prop', 'bin/easytier-core'],
+    'easytier-linux-x86_64': ['easytier-core', 'easytier-cli', 'easytier-web-embed'],
+    'easytier-windows-x86_64': ['easytier-core.exe', 'easytier-cli.exe', 'wintun.dll'],
     'easytier-gui-windows-x86_64': ['easytier-gui_2.7.0_x64-setup.exe'],
     'easytier-mobile-android-aarch64': ['app-arm64-release.apk'],
     ...f.files,
@@ -250,44 +250,23 @@ async function packageFiles(t, f) {
 }
 
 test('nightly exposes native installers and matches version-release ZIP names and layout', async t => {
-  const f = fixture();
-  f.state.artifacts[1].push({ id: 14, name: 'easytier-web-dashboard' });
-  f.state.artifacts[2].push(
-    { id: 21, name: 'easytier-gui-macos-aarch64' },
-    { id: 22, name: 'easytier-gui-linux-x86_64' },
-  );
-  f.files = {
-    'easytier-web-dashboard': ['index.html', 'assets/app.js'],
-    'easytier-gui-macos-aarch64': ['easytier-gui_2.7.0_aarch64.dmg'],
-    'easytier-gui-linux-x86_64': [
-      'easytier-gui_2.7.0_amd64.deb',
-      'easytier-gui-2.7.0-1.x86_64.rpm',
-      'easytier-gui_2.7.0_amd64.AppImage',
-    ],
-  };
-  const { build, directory } = await packageFiles(t, f);
+  const { build, directory } = await packageFiles(t, fixture());
   assert.deepEqual(build.assets, [
-    'Easytier-Magisk-v2.7.0.zip',
     'SHA256SUMS',
     'app-arm64-release.apk',
-    'easytier-gui-2.7.0-1.x86_64.rpm',
-    'easytier-gui_2.7.0_aarch64.dmg',
-    'easytier-gui_2.7.0_amd64.AppImage',
-    'easytier-gui_2.7.0_amd64.deb',
     'easytier-gui_2.7.0_x64-setup.exe',
     'easytier-linux-x86_64-v2.7.0.zip',
-    'easytier-web-dashboard-v2.7.0.zip',
+    'easytier-windows-x86_64-v2.7.0.zip',
   ]);
-  for (const [name, entry] of [
-    ['easytier-linux-x86_64', 'easytier-linux-x86_64/easytier-core'],
-    ['easytier-web-dashboard', 'easytier-web-dashboard/assets/app.js'],
-    ['Easytier-Magisk', 'bin/easytier-core'],
+  for (const [name, entries] of [
+    ['easytier-linux-x86_64', ['easytier-core', 'easytier-cli', 'easytier-web-embed']],
+    ['easytier-windows-x86_64', ['easytier-core.exe', 'easytier-cli.exe', 'wintun.dll']],
   ]) {
     const archive = path.join(directory, `${name}-v2.7.0.zip`);
-    const files = execFileSync('unzip', ['-Z1', archive], { encoding: 'utf8' }).trim().split('\n');
-    assert.ok(files.includes(entry));
-    assert.ok(!files.some(file => file.startsWith('Easytier-Magisk/')));
-    assert.match(execFileSync('zipinfo', ['-l', archive], { encoding: 'utf8' }), /-rwxr-xr-x/);
+    const files = JSON.parse(execFileSync(process.platform === 'win32' ? 'python' : 'python3', [
+      '-X', 'utf8', '-c', 'import json,sys,zipfile; print(json.dumps({f.filename:f.external_attr>>16 for f in zipfile.ZipFile(sys.argv[1]).infolist()}))', archive,
+    ]));
+    for (const entry of entries) assert.equal(files[`${name}/${entry}`], 0o100755);
   }
   assert.equal(await fs.readFile(path.join(directory, 'app-arm64-release.apk'), 'utf8'),
     'contents of app-arm64-release.apk');
@@ -361,7 +340,7 @@ test('updates keep the release ID and remove obsolete assets only after uploads 
 test('incomplete packaging cannot mutate the published release', async t => {
   const f = fixture();
   const args = await packageFiles(t, f);
-  await fs.unlink(path.join(args.directory, 'Easytier-Magisk-v2.7.0.zip'));
+  await fs.unlink(path.join(args.directory, 'easytier-windows-x86_64-v2.7.0.zip'));
   await assert.rejects(publish(args), /do not match/);
   assert.ok(!f.calls.some(call => ['create', 'delete', 'upload', 'update'].includes(call[0])));
 });

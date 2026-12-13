@@ -1,16 +1,6 @@
 name: EasyTier Nightly Release
 
 on:
-  workflow_call:
-    inputs:
-      sha:
-        description: Commit whose full builds the caller has waited for
-        required: true
-        type: string
-  workflow_run:
-    workflows: [EasyTier Core, EasyTier GUI, EasyTier Mobile, EasyTier Test]
-    branches: [main]
-    types: [completed]
   workflow_dispatch:
 
 concurrency:
@@ -23,13 +13,8 @@ permissions:
 
 jobs:
   release:
-    if: >-
-      ((github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') &&
-       github.ref == 'refs/heads/main') ||
-      (github.event.workflow_run.event == 'workflow_dispatch' &&
-       github.event.workflow_run.conclusion == 'success' &&
-       github.event.workflow_run.head_repository.full_name == github.repository)
-    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
         with:
@@ -38,13 +23,11 @@ jobs:
       - name: Select complete main builds and prepare release notes
         id: prepare
         uses: actions/github-script@v8
-        env:
-          BUILD_SHA: ${{ inputs.sha }}
         with:
           script: |
             const fs = require('node:fs');
             const { prepare } = require('./.github/scripts/nightly-release.js');
-            const build = await prepare({ github, context, core, sha: process.env.BUILD_SHA });
+            const build = await prepare({ github, context, core });
             if (!build) return;
             fs.writeFileSync('nightly-release.json', JSON.stringify(build));
             for (const workflow of ['core', 'gui', 'mobile']) {
