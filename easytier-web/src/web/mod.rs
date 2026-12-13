@@ -1,7 +1,8 @@
 use axum::{
     Router,
     extract::State,
-    http::header,
+    http::{HeaderValue, StatusCode, Uri, header},
+    middleware,
     response::{IntoResponse, Response},
     routing,
 };
@@ -64,6 +65,41 @@ async fn handle_index() -> impl IntoResponse {
         .unwrap()
 }
 
+fn is_hashed_asset_path(path: &str) -> bool {
+    if !path.starts_with("/assets/") || path.split('/').any(|part| part == "..") {
+        return false;
+    }
+    let filename = path.rsplit('/').next().unwrap_or_default();
+    let Some((stem, ext)) = filename.rsplit_once('.') else {
+        return false;
+    };
+    // A dash can be part of the hash itself, not just the separator.
+    !ext.is_empty()
+        && stem.match_indices('-').any(|(i, _)| {
+            let hash = &stem[i + 1..];
+            i > 0
+                && hash.len() >= 8
+                && hash
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        })
+}
+
+// decision: set immutable Cache-Control for hashed /assets/ in easytier-web's static router; not in reverse-proxy config because web/mod.rs already owns SPA cache headers and handling it at the source covers all deployments and is unit-testable
+async fn cache_hashed_assets(uri: Uri, mut response: Response) -> Response {
+    if matches!(response.status(), StatusCode::OK | StatusCode::NOT_MODIFIED)
+        && is_hashed_asset_path(uri.path())
+    {
+        response
+            .headers_mut()
+            .entry(header::CACHE_CONTROL)
+            .or_insert(HeaderValue::from_static(
+                "public, max-age=31536000, immutable",
+            ));
+    }
+    response
+}
+
 pub fn build_router(api_host: Option<url::Url>) -> Router {
     let service = ServeEmbed::<Assets>::new();
     let router = Router::new();
@@ -81,7 +117,9 @@ pub fn build_router(api_host: Option<url::Url>) -> Router {
         .route("/", routing::get(handle_index))
         .route("/index.html", routing::get(handle_index));
 
-    router.fallback_service(service)
+    router
+        .fallback_service(service)
+        .layer(middleware::map_response(cache_hashed_assets))
 }
 
 pub struct WebServer {
@@ -114,8 +152,67 @@ impl WebServer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::http::{Request, StatusCode};
+    use axum::{body::Body, http::Request};
     use tower::ServiceExt;
+
+    #[test]
+    fn only_hashed_asset_paths_match() {
+        assert!(is_hashed_asset_path("/assets/fonts/name-A9_b-2cd.woff2"));
+        assert!(is_hashed_asset_path("/assets/app-abcdef1234.wasm"));
+        for path in [
+            "/",
+            "/index.html",
+            "/api_meta.js",
+            "/assets/plain.js",
+            "/assets/../index.html",
+            "/assets/../app-abcdefgh.js",
+            "/app-abcdefgh.js",
+            "/assets/app-abcdefg.js",
+            "/assets/app-abcdef!h.js",
+            "/assets/app-abcdefgh",
+        ] {
+            assert!(!is_hashed_asset_path(path), "path: {path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn hashed_asset_is_immutable_on_load_and_revalidation() {
+        let path = Assets::iter()
+            .map(|file| format!("/{file}"))
+            .find(|path| is_hashed_asset_path(path))
+            .expect("frontend dist must contain a hashed asset");
+        let router = build_router(None);
+        let response = router
+            .clone()
+            .oneshot(Request::get(&path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let immutable = "public, max-age=31536000, immutable";
+        assert_eq!(response.headers()[header::CACHE_CONTROL], immutable);
+
+        let conditional = Request::get(&path)
+            .header(header::IF_NONE_MATCH, &response.headers()[header::ETAG])
+            .body(Body::empty())
+            .unwrap();
+        let response = router.oneshot(conditional).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], immutable);
+    }
+
+    #[tokio::test]
+    async fn missing_hashed_asset_is_not_immutable() {
+        let response = build_router(None)
+            .oneshot(
+                Request::get("/assets/missing-abcdefgh.js")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert!(!response.headers().contains_key(header::CACHE_CONTROL));
+    }
 
     async fn get_api_meta(router: Router) -> String {
         let response = router
