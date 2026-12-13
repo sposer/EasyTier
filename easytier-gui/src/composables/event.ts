@@ -2,6 +2,7 @@ import { Event, listen } from "@tauri-apps/api/event";
 import { type } from "@tauri-apps/plugin-os";
 import { NetworkTypes } from "easytier-frontend-lib"
 import { Utils } from "easytier-frontend-lib";
+import { networkStarted } from '../modules/api'
 import { normalizeConfigSource } from './config_source'
 import { onNetworkInstancesChange, onNetworkInstanceUpdate } from './mobile_vpn'
 
@@ -68,6 +69,8 @@ async function onPreRunNetworkInstance(event: Event<unknown>) {
 async function onPostRunNetworkInstance(event: Event<unknown>) {
     const instanceId = normalizeInstanceIdPayload(event.payload)
     console.log(`Received event '${EVENTS.POST_RUN_NETWORK_INSTANCE}', raw payload:`, event.payload, 'normalized:', instanceId)
+    // decision: refresh metadata after startup; not on save_configs because it precedes instance replacement.
+    if (instanceId) void networkStarted.trigger(instanceId);
     if (type() === 'android') {
         await onNetworkInstanceChange(instanceId);
     }

@@ -7,6 +7,7 @@ import type {
     ConsoleInfo,
     PublicInfo,
     Summary,
+    WorkspaceSnapshotEvent,
 } from './api';
 
 export type LiveConnectionState = 'connecting' | 'live' | 'reconnecting' | 'fallback';
@@ -65,14 +66,19 @@ export function createWorkspaceLiveStore(api: ApiClient): WorkspaceLiveStore {
     let consoleInfoPromise: Promise<ConsoleInfo | null> | null = null;
     let devicesSeq = 0;
     let networksSeq = 0;
-    let fallbackPollCount = 0;
+    let blockedSeq = 0;
+    let session = 0;
+    let manualRefreshes = 0;
 
     const ensureConsoleInfo = async (): Promise<ConsoleInfo | null> => {
+        if (stopped) return null;
         if (consoleInfo.value) return consoleInfo.value;
         if (!consoleInfoPromise) {
+            const current = session;
             consoleInfoPromise = api.get_console_info()
                 .then((info) => {
-                    if (!stopped) consoleInfo.value = info;
+                    if (current !== session) return null;
+                    consoleInfo.value = info;
                     return info;
                 })
                 .catch((error) => {
@@ -80,97 +86,88 @@ export function createWorkspaceLiveStore(api: ApiClient): WorkspaceLiveStore {
                     return null;
                 })
                 .finally(() => {
-                    consoleInfoPromise = null;
+                    if (current === session) consoleInfoPromise = null;
                 });
         }
         return consoleInfoPromise;
     };
 
     const loadPublicInfo = async (): Promise<void> => {
+        const current = session;
         try {
             const info = await api.get_public_info();
-            if (!stopped) publicInfo.value = info;
+            if (current === session) publicInfo.value = info;
         } catch {
             // Optional metadata endpoint; downloads page falls back to /releases.
         }
     };
 
-    const refreshDevices = async (manual = false): Promise<void> => {
-        if (manual) refreshing.value = true;
-        const seq = ++devicesSeq;
+    const withRefreshState = (load: () => Promise<void>) => async (manual = false) => {
+        if (stopped) return;
+        if (!manual) return load();
+        const current = session;
+        manualRefreshes++;
+        refreshing.value = true;
         try {
-            const [summaryResult, machinesResult] = await Promise.allSettled([
-                api.get_summary(),
-                api.list_machines(),
-            ]);
-            if (stopped || seq !== devicesSeq) return;
-            if (summaryResult.status === 'fulfilled') {
-                summary.value = summaryResult.value;
-            }
-            if (machinesResult.status === 'fulfilled') {
-                devices.value = (machinesResult.value ?? []).map(Utils.buildDeviceInfo);
-                if (summaryResult.status === 'rejected') {
-                    summary.value = { device_count: devices.value.length };
-                }
-            }
-            devicesError.value = summaryResult.status === 'rejected' || machinesResult.status === 'rejected';
-            if (machinesResult.status === 'fulfilled') {
-                devicesRevision.value++;
-            }
+            await load();
         } finally {
-            if (manual && !stopped) refreshing.value = false;
+            if (current === session) refreshing.value = --manualRefreshes > 0;
         }
     };
 
-    const refreshNetworks = async (manual = false): Promise<void> => {
-        if (manual) refreshing.value = true;
-        const info = await ensureConsoleInfo();
-        if (stopped || info?.webhook_auth !== false) {
-            if (manual && !stopped) refreshing.value = false;
-            return;
+    const refreshDevices = withRefreshState(async () => {
+        const seq = ++devicesSeq;
+        const [summaryResult, machinesResult] = await Promise.allSettled([
+            api.get_summary(),
+            api.list_machines(),
+        ]);
+        if (seq !== devicesSeq) return;
+        if (summaryResult.status === 'fulfilled') {
+            summary.value = summaryResult.value;
         }
+        if (machinesResult.status === 'fulfilled') {
+            devices.value = (machinesResult.value ?? []).map(Utils.buildDeviceInfo);
+            if (summaryResult.status === 'rejected') {
+                summary.value = { device_count: devices.value.length };
+            }
+            devicesRevision.value++;
+        }
+        devicesError.value = summaryResult.status === 'rejected' || machinesResult.status === 'rejected';
+    });
+
+    const refreshNetworks = withRefreshState(async () => {
         const seq = ++networksSeq;
+        const info = await ensureConsoleInfo();
+        if (seq !== networksSeq || info?.webhook_auth !== false) return;
         try {
             const list = await api.list_networks();
-            if (stopped || seq !== networksSeq) return;
+            if (seq !== networksSeq) return;
             networks.value = list ?? [];
             networksError.value = false;
             networksRevision.value++;
         } catch (error) {
-            if (!stopped && seq === networksSeq) {
-                networksError.value = true;
-            }
+            if (seq !== networksSeq) return;
+            networksError.value = true;
             console.error('Failed to refresh networks', error);
-        } finally {
-            if (manual && !stopped) refreshing.value = false;
         }
-    };
+    });
 
     const refreshBlocked = async (): Promise<void> => {
+        const seq = ++blockedSeq;
         const info = await ensureConsoleInfo();
-        if (stopped || info?.webhook_auth !== false) return;
+        if (seq !== blockedSeq || info?.webhook_auth !== false) return;
         try {
             const list = await api.list_blocked_devices();
-            if (!stopped) blockedDevices.value = list ?? [];
+            if (seq === blockedSeq) blockedDevices.value = list ?? [];
         } catch {
             // Notifications are best-effort.
         }
     };
 
-    const refreshAll = async (manual = false): Promise<void> => {
-        if (manual) refreshing.value = true;
-        try {
-            const info = await ensureConsoleInfo();
-            if (stopped) return;
-            const tasks: Promise<void>[] = [refreshDevices(false)];
-            if (info?.webhook_auth === false) {
-                tasks.push(refreshNetworks(false), refreshBlocked());
-            }
-            await Promise.all(tasks);
-        } finally {
-            if (manual && !stopped) refreshing.value = false;
-        }
-    };
+    const refreshAll = withRefreshState(async () => {
+        // Claim each collection before awaiting console info: SSE can arrive during that wait.
+        await Promise.all([refreshDevices(), refreshNetworks(), refreshBlocked()]);
+    });
 
     const stopSse = () => {
         if (sseUnsubscribe) {
@@ -188,18 +185,14 @@ export function createWorkspaceLiveStore(api: ApiClient): WorkspaceLiveStore {
 
     const startFallbackPolling = () => {
         if (stopped || fallbackTask) return;
-        fallbackPollCount = 0;
-        fallbackTask = new Utils.PeriodicTask(async () => {
-            if (stopped) return;
+        let fallbackPollCount = 0;
+        const task = new Utils.PeriodicTask(async () => {
+            if (fallbackTask !== task) return;
             await refreshAll(false);
-            if (!stopped) {
-                fallbackPollCount++;
-                if (fallbackPollCount > 1) {
-                    fallbackTick.value++;
-                }
-            }
+            if (fallbackTask === task && ++fallbackPollCount > 1) fallbackTick.value++;
         }, 2000);
-        fallbackTask.start();
+        fallbackTask = task;
+        task.start();
     };
 
     const start = () => {
@@ -211,55 +204,39 @@ export function createWorkspaceLiveStore(api: ApiClient): WorkspaceLiveStore {
         stopFallbackPolling();
         connectionState.value = 'connecting';
 
+        const current = session;
         let everOpened = false;
+        const applyEvent = (data: Partial<WorkspaceSnapshotEvent> = {}) => {
+            if (current !== session) return;
+            everOpened = true;
+            connectionState.value = 'live';
+            stopFallbackPolling();
+            if ('machines' in data) {
+                devicesSeq++;
+                devices.value = (data.machines ?? []).map(Utils.buildDeviceInfo);
+                summary.value = data.summary ?? { device_count: devices.value.length };
+                devicesError.value = false;
+                devicesRevision.value++;
+            }
+            if ('networks' in data) {
+                networksSeq++;
+                networks.value = data.networks ?? [];
+                networksError.value = false;
+                networksRevision.value++;
+            }
+            if ('blocked' in data) {
+                blockedSeq++;
+                blockedDevices.value = data.blocked ?? [];
+            }
+        };
         sseUnsubscribe = api.subscribe_workspace_events({
-            onOpen: () => {
-                if (stopped) return;
-                everOpened = true;
-                connectionState.value = 'live';
-                stopFallbackPolling();
-            },
-            onSnapshot: (data) => {
-                if (stopped) return;
-                everOpened = true;
-                connectionState.value = 'live';
-                stopFallbackPolling();
-                const machineItems = (data.machines ?? []).map(Utils.buildDeviceInfo);
-                summary.value = data.summary ?? { device_count: machineItems.length };
-                devices.value = machineItems;
-                networks.value = data.networks ?? [];
-                blockedDevices.value = data.blocked ?? [];
-                devicesError.value = false;
-                networksError.value = false;
-                devicesRevision.value++;
-                networksRevision.value++;
-            },
-            onMachines: (data) => {
-                if (stopped) return;
-                everOpened = true;
-                connectionState.value = 'live';
-                const machineItems = (data.machines ?? []).map(Utils.buildDeviceInfo);
-                summary.value = data.summary ?? { device_count: machineItems.length };
-                devices.value = machineItems;
-                devicesError.value = false;
-                devicesRevision.value++;
-            },
-            onNetworks: (data) => {
-                if (stopped) return;
-                everOpened = true;
-                connectionState.value = 'live';
-                networks.value = data.networks ?? [];
-                networksError.value = false;
-                networksRevision.value++;
-            },
-            onBlocked: (data) => {
-                if (stopped) return;
-                everOpened = true;
-                connectionState.value = 'live';
-                blockedDevices.value = data.blocked ?? [];
-            },
+            onOpen: applyEvent,
+            onSnapshot: applyEvent,
+            onMachines: applyEvent,
+            onNetworks: applyEvent,
+            onBlocked: applyEvent,
             onError: (_event, info) => {
-                if (stopped) return;
+                if (current !== session) return;
                 const terminalClosed = info?.closed === true;
                 if (!everOpened || terminalClosed) {
                     // SSE endpoint unavailable (older server, proxy without SSE,
@@ -280,19 +257,27 @@ export function createWorkspaceLiveStore(api: ApiClient): WorkspaceLiveStore {
 
     const stop = () => {
         stopped = true;
+        session++;
+        devicesSeq++;
+        networksSeq++;
+        blockedSeq++;
+        consoleInfoPromise = null;
+        manualRefreshes = 0;
+        refreshing.value = false;
         stopSse();
         stopFallbackPolling();
     };
 
     const reset = () => {
+        stop();
         consoleInfo.value = null;
+        publicInfo.value = null;
         summary.value = undefined;
         devices.value = undefined;
         networks.value = undefined;
         blockedDevices.value = [];
         devicesError.value = false;
         networksError.value = false;
-        refreshing.value = false;
         connectionState.value = 'connecting';
     };
 
