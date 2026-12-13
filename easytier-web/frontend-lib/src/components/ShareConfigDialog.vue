@@ -8,6 +8,7 @@ import {
     buildInlineConfigQrUri,
     buildShareImportQrUri,
     buildShareRedeemUrl,
+    shellQuote,
 } from '../modules/shareUri';
 import QrCodeBox from './QrCodeBox.vue';
 
@@ -17,7 +18,9 @@ const props = withDefaults(defineProps<{
     createShare?: (req: CreateShareRequest) => Promise<ShareSummary>;
     revokeShare?: (code: string) => Promise<void>;
     shareBaseUrl?: string;
+    linuxInstallScriptUrl?: string;
 }>(), {
+    linuxInstallScriptUrl: '',
     name: '',
     shareBaseUrl: '',
 });
@@ -47,7 +50,7 @@ const creating = ref(false);
 const revoking = ref(false);
 const revoked = ref(false);
 const errorMessage = ref('');
-const copied = ref(false);
+const copied = ref('');
 const useOfflineFallback = ref(false);
 let requestSeq = 0;
 
@@ -57,11 +60,17 @@ const isServerMode = computed(() => supportsServerShare.value && !useOfflineFall
 const inlineUri = computed(() => props.tomlConfig ? buildInlineConfigQrUri(props.tomlConfig) : '');
 const inlineTooLarge = computed(() => inlineUri.value.length > MAX_INLINE_CONFIG_QR_LENGTH);
 
+const redeemUrl = computed(() => isServerMode.value && share.value
+    ? buildShareRedeemUrl(props.shareBaseUrl, share.value.code) : '');
+const linuxJoinCommand = computed(() => {
+    const scriptUrl = props.linuxInstallScriptUrl.trim();
+    if (creating.value || !redeemUrl.value || !scriptUrl) return '';
+    return `curl -fsSL ${shellQuote(scriptUrl)} | sudo bash -s -- --version latest --share ${shellQuote(redeemUrl.value)}`;
+});
+
 const activeQrUri = computed(() => {
     if (isServerMode.value) {
-        if (!share.value) return '';
-        const redeemUrl = buildShareRedeemUrl(props.shareBaseUrl ?? '', share.value.code);
-        return buildShareImportQrUri(redeemUrl);
+        return redeemUrl.value ? buildShareImportQrUri(redeemUrl.value) : '';
     }
     if (!props.tomlConfig || inlineTooLarge.value) return '';
     return inlineUri.value;
@@ -80,7 +89,7 @@ async function generateServerShare() {
     creating.value = true;
     errorMessage.value = '';
     revoked.value = false;
-    copied.value = false;
+    copied.value = '';
     try {
         const previousCode = share.value?.code;
         const created = await props.createShare({
@@ -111,7 +120,7 @@ async function handleRevoke() {
         await props.revokeShare(share.value.code);
         share.value = null;
         revoked.value = true;
-        copied.value = false;
+        copied.value = '';
     } catch (err: any) {
         errorMessage.value = err?.response?.data?.message ?? err?.message ?? String(err);
     } finally {
@@ -122,20 +131,19 @@ async function handleRevoke() {
 function switchToOfflineMode() {
     useOfflineFallback.value = true;
     errorMessage.value = '';
-    copied.value = false;
+    copied.value = '';
 }
 
 function switchToServerMode() {
     useOfflineFallback.value = false;
     errorMessage.value = '';
-    copied.value = false;
+    copied.value = '';
     if (!share.value) {
         void generateServerShare();
     }
 }
 
-async function copyUri() {
-    const uri = activeQrUri.value;
+async function copyText(uri: string) {
     if (!uri) return;
     let ok = false;
     if (navigator.clipboard?.writeText) {
@@ -161,7 +169,7 @@ async function copyUri() {
         textarea.remove();
     }
     if (ok) {
-        copied.value = true;
+        copied.value = uri;
     } else {
         errorMessage.value = t('share_qr_copy_failed');
     }
@@ -172,7 +180,7 @@ watch(visible, (open) => {
         share.value = null;
         revoked.value = false;
         errorMessage.value = '';
-        copied.value = false;
+        copied.value = '';
         useOfflineFallback.value = !supportsServerShare.value;
         if (supportsServerShare.value && props.tomlConfig.trim()) {
             void generateServerShare();
@@ -274,14 +282,24 @@ watch(() => props.tomlConfig, (next) => {
             <div v-if="activeQrUri && !creating" class="share-uri-box">
                 <code class="share-uri-code">{{ activeQrUri }}</code>
                 <Button
-                    :icon="copied ? 'pi pi-check' : 'pi pi-copy'"
-                    :label="copied ? t('config_copied') : t('share_qr_copy_link')"
+                    :icon="copied === activeQrUri ? 'pi pi-check' : 'pi pi-copy'"
+                    :label="copied === activeQrUri ? t('config_copied') : t('share_qr_copy_link')"
                     severity="secondary"
                     outlined
                     size="small"
-                    @click="copyUri"
+                    @click="copyText(activeQrUri)"
                 />
             </div>
+
+            <section v-if="linuxJoinCommand" class="flex flex-col gap-2">
+                <h3 class="text-sm font-medium">{{ t('share_linux_join') }}</h3>
+                <div class="share-uri-box">
+                    <code class="share-uri-code linux-command">{{ linuxJoinCommand }}</code>
+                    <Button :icon="copied === linuxJoinCommand ? 'pi pi-check' : 'pi pi-copy'"
+                        :label="copied === linuxJoinCommand ? t('config_copied') : t('share_copy_command')"
+                        severity="secondary" outlined size="small" @click="copyText(linuxJoinCommand)" />
+                </div>
+            </section>
 
             <div v-if="supportsServerShare && useOfflineFallback" class="share-mode-switch">
                 <Button
@@ -384,6 +402,11 @@ watch(() => props.tomlConfig, (next) => {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+}
+
+.linux-command {
+    white-space: normal;
+    overflow-wrap: anywhere;
 }
 
 .share-error-box {

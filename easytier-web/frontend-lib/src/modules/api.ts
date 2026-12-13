@@ -91,7 +91,16 @@ export interface MachineEventHandlers {
     onError?: (err?: Event, info?: EventStreamErrorInfo) => void;
 }
 
+export interface JoinNetworkSource {
+    deviceId: string;
+    deviceLabel: string;
+    instanceId: string;
+    networkName?: string;
+    online?: boolean;
+}
+
 export interface RemoteClient {
+    get_node_toml_config?(inst_id: string): Promise<string>;
     validate_config(config: NetworkConfig): Promise<ValidateConfigResponse>;
     run_network(config: NetworkConfig, save: boolean): Promise<undefined>;
     get_network_info(inst_id: string): Promise<NetworkInstanceRunningInfo | undefined>;

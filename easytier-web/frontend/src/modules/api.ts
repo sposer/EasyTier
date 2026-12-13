@@ -1,5 +1,5 @@
 import axios, { AxiosError, AxiosInstance, AxiosResponse, InternalAxiosRequestConfig } from 'axios';
-import { type Api, NetworkTypes, Utils } from 'easytier-frontend-lib';
+import { type Api, JoinConfig, NetworkTypes, Utils } from 'easytier-frontend-lib';
 import { Md5 } from 'ts-md5';
 
 export interface ValidateConfigResponse {
@@ -563,6 +563,17 @@ export class ApiClient {
         return await this.client.get<any, PublicInfo>('/public-info');
     }
 
+    public async redeem_share(shareUrl: string): Promise<string> {
+        const url = JoinConfig.validateShareUrl(shareUrl);
+        const res = await fetch(url, { redirect: 'error', credentials: 'omit' });
+        if (!res.ok) throw new Error(`Share request failed (${res.status})`);
+        const payload = await res.json();
+        if (payload?.kind !== 'config' || typeof payload.toml_config !== 'string' || !payload.toml_config.trim()) {
+            throw new Error('Invalid configuration share');
+        }
+        return payload.toml_config;
+    }
+
     public async create_share(request: Api.CreateShareRequest): Promise<Api.ShareSummary> {
         return await this.client.post<any, Api.ShareSummary>('/shares', request);
     }
@@ -715,6 +726,9 @@ class WebRemoteClient implements Api.RemoteClient {
         await this.client.put(`/machines/${this.machine_id}/networks/config/${config.instance_id}`, {
             config: NetworkTypes.toBackendNetworkConfig(config)
         });
+    }
+    get_node_toml_config(inst_id: string): Promise<string> {
+        return this.apiClient.get_node_toml_config(this.machine_id, inst_id);
     }
     async get_network_config(inst_id: string): Promise<NetworkTypes.NetworkConfig> {
         const response = await this.client.get<any, NetworkTypes.NetworkConfig>('/machines/' + this.machine_id + '/networks/config/' + inst_id);

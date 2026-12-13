@@ -11,16 +11,17 @@ import ConfirmationService from 'primevue/confirmationservice';
 import { I18nUtils } from 'easytier-frontend-lib'
 
 import { createRouter, createWebHashHistory } from 'vue-router'
-import MainPage from './components/MainPage.vue'
-import Login from './components/Login.vue'
-import Downloads from './components/Downloads.vue'
-import DeviceList from './components/DeviceList.vue'
-import DeviceManagement from './components/DeviceManagement.vue'
-import Dashboard from './components/Dashboard.vue'
-import NetworkList from './components/NetworkList.vue'
-import NetworkDetail from './components/NetworkDetail.vue'
 import DialogService from 'primevue/dialogservice';
 import ToastService from 'primevue/toastservice';
+
+const MainPage = () => import('./components/MainPage.vue')
+const Login = () => import('./components/Login.vue')
+const Downloads = () => import('./components/Downloads.vue')
+const DeviceList = () => import('./components/DeviceList.vue')
+const DeviceManagement = () => import('./components/DeviceManagement.vue')
+const Dashboard = () => import('./components/Dashboard.vue')
+const NetworkList = () => import('./components/NetworkList.vue')
+const NetworkDetail = () => import('./components/NetworkDetail.vue')
 
 const routes = [
     {

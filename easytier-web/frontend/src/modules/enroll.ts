@@ -62,14 +62,7 @@ const encodePathSegment = (value: string): string =>
 export const enrollUrl = (info: ConsoleInfo, options?: EnrollOptions): string =>
     `${enrollEndpoint(info, options)}/${encodePathSegment(info.username)}`;
 
-// Characters guaranteed not to trigger word splitting, globbing, parameter
-// expansion, history expansion, or operator parsing in POSIX shells / zsh.
-const SAFE_SHELL_TOKEN = /^[A-Za-z0-9_./:@%-]+$/;
-
-export const shellQuote = (value: string): string =>
-    value.length > 0 && SAFE_SHELL_TOKEN.test(value)
-        ? value
-        : `'${value.replace(/'/g, "'\\''")}'`;
+export const shellQuote = ShareUri.shellQuote;
 
 // The command a device runs to enroll into this console.
 export const enrollCommand = (info: ConsoleInfo, options?: EnrollOptions): string =>

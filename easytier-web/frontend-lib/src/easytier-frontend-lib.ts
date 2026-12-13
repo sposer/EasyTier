@@ -17,6 +17,7 @@ import { vTooltip } from 'floating-vue';
 import * as Api from './modules/api';
 import * as Utils from './modules/utils';
 import * as ShareUri from './modules/shareUri';
+export * as JoinConfig from './modules/joinConfig';
 
 export interface FrontendLibOptions {
     /// Skip the built-in PrimeVue theme config so the host app can install

@@ -113,6 +113,8 @@ share_qr_revoked: 该分享码已撤销，无法再被扫描导入。
 share_qr_expires: "到期 {time}"
 share_qr_remaining: "剩余 {remaining} / {max} 次"
 share_qr_copy_link: 复制链接
+share_linux_join: 在 Linux 上加入网络
+share_copy_command: 复制命令
 share_qr_copy_failed: 复制链接失败，请手动选中复制。
 share_qr_use_offline: 改用离线二维码
 share_qr_use_server: 切回服务端票据
@@ -561,6 +563,15 @@ web:
     network: 网络
     select_network: 选择网络
     create_network: 创建网络
+    join_network: 加入网络
+    join_sources: 其他设备的网络
+    join_input: 分享链接 / 二维码 URI / TOML
+    join_dhcp: 自动分配 IP 并移除主机设置（DHCP）
+    join_run: 加入并运行
+    join_invalid: 请输入有效的分享链接、二维码 URI 或 EasyTier TOML
+    join_share_error: 无法获取分享配置，请检查链接或请求新的分享链接
+    join_failed: 加入网络失败，请检查配置和设备连接
+    join_credential_only: 此网络需要独立的设备凭据，请联系管理员为新设备签发凭据
     cancel_edit: 取消编辑
     more_actions: 更多操作
     edit_as_file: 编辑为文件

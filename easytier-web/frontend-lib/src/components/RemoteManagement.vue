@@ -7,6 +7,8 @@ import * as Utils from '../modules/utils';
 import * as NetworkTypes from '../types/network';
 import { type MenuItem } from 'primevue/menuitem';
 import ShareConfigDialog from './ShareConfigDialog.vue';
+import JoinNetworkDialog from './JoinNetworkDialog.vue';
+import { assertJoinable, buildJoinToml, JoinConfigError, sanitizeTomlForJoin } from '../modules/joinConfig';
 
 const { t } = useI18n()
 
@@ -14,6 +16,11 @@ const props = defineProps<{
     api: Api.RemoteClient;
     newConfigGenerator?: () => NetworkTypes.NetworkConfig;
     pauseAutoRefresh?: boolean;
+    linuxInstallScriptUrl?: string;
+    joinNetworkSources?: Api.JoinNetworkSource[];
+    loadJoinNetworkConfig?: (source: Api.JoinNetworkSource) => Promise<NetworkTypes.NetworkConfig>;
+    redeemShareUrl?: (shareUrl: string) => Promise<string>;
+    defaultHostname?: string;
 }>();
 
 const instanceId = defineModel('instanceId', {
@@ -21,7 +28,10 @@ const instanceId = defineModel('instanceId', {
     required: false,
 })
 
-const emits = defineEmits(['update']);
+const emits = defineEmits(['update', 'join-visible']);
+const enableJoin = computed(() => !!props.redeemShareUrl || !!props.joinNetworkSources);
+const showJoinDialog = ref(false);
+watch(showJoinDialog, visible => emits('join-visible', visible));
 
 const toast = useToast();
 
@@ -292,6 +302,13 @@ const loadNetworkInstanceIds = async () => {
     listInstanceIdResponse.value = await props.api.list_network_instance_ids();
 }
 
+const onJoined = async (id: string) => {
+    instanceId.value = id;
+    emits('update');
+    // A refresh failure must not invite a second run of an already saved network.
+    await Promise.allSettled([loadNetworkInstanceIds(), loadNetworkMetas([id])]);
+};
+
 const loadCurrentNetworkInfo = async () => {
     const selected = selectedInstanceId.value?.uuid;
     if (!selected) {
@@ -338,8 +355,14 @@ const generateCurrentToml = async (): Promise<{ toml: string; name: string } | u
         return undefined;
     }
 
-    const { instance_id, ...networkConfig } = await props.api.get_network_config(instanceId.value!);
-    let { toml_config: tomlConfig, error } = await props.api.generate_config(networkConfig as NetworkTypes.NetworkConfig);
+    const id = instanceId.value;
+    // decision: prefer the full live dump; regenerate only for stopped or older nodes without RPC.
+    try {
+        const toml = await props.api.get_node_toml_config?.(id);
+        if (toml?.trim()) return { toml, name: currentNetworkMeta.value?.network_name || id };
+    } catch { /* Fall back to the saved configuration. */ }
+    const { instance_id, ...networkConfig } = await props.api.get_network_config(id);
+    const { toml_config: tomlConfig, error } = await props.api.generate_config(networkConfig as NetworkTypes.NetworkConfig);
     if (error) {
         throw { response: { data: error } };
     }
@@ -369,12 +392,27 @@ const shareBaseUrl = computed(() => props.api.share_base_url?.() ?? '');
 
 const shareNetworkQr = async () => {
     try {
-        const result = await generateCurrentToml();
-        if (!result) return;
-        shareTomlConfig.value = result.toml;
-        shareConfigName.value = result.name;
+        if (!instanceId.value) return;
+        const config = await props.api.get_network_config(instanceId.value);
+        // decision: share a join config, not the node dump, to avoid static IP, hostname and proxy
+        // collisions and shrink a typical Windows offline QR from ~2300 to ~300 characters.
+        if (config.network_name?.trim()) {
+            shareTomlConfig.value = buildJoinToml(config);
+            shareConfigName.value = config.network_name;
+        } else {
+            assertJoinable(config);
+            const result = await generateCurrentToml();
+            if (!result) return;
+            shareTomlConfig.value = sanitizeTomlForJoin(result.toml);
+            shareConfigName.value = result.name;
+        }
         showShareDialog.value = true;
     } catch (e: any) {
+        if (e instanceof JoinConfigError && e.code === 'credential_only') {
+            toast.add({ severity: 'error', summary: t('web.device_management.share_qr'),
+                detail: t('web.device_management.join_credential_only'), life: 5000 });
+            return;
+        }
         console.error(e);
         toast.add({ severity: 'error', summary: 'Error', detail: 'Failed to share network config, error: ' + JSON.stringify(e?.response?.data ?? e), life: 2000 });
     }
@@ -625,9 +663,9 @@ onUnmounted(() => {
 
         <!-- 网络选择和操作按钮始终在同一行 -->
         <div class="network-header mb-3">
-            <div class="flex flex-row justify-between items-center gap-2" style="align-items: center;">
+            <div class="flex flex-row justify-between items-center gap-2" :class="{ 'flex-wrap': enableJoin }">
                 <!-- 网络选择 -->
-                <div class="flex-1 min-w-0">
+                <div class="flex-1 min-w-0" :class="{ 'basis-48': enableJoin }">
                     <IftaLabel class="w-full">
                         <Select v-model="selectedInstanceId" :options="instanceList" optionLabel="uuid" class="w-full"
                             inputId="dd-inst-id" :placeholder="t('web.device_management.select_network')"
@@ -696,6 +734,12 @@ onUnmounted(() => {
                         :style="screenWidth <= 640 ? 'width: 3rem !important; height: 3rem !important; font-size: 1.2rem' : ''"
                         :tooltip="screenWidth <= 640 ? t('web.device_management.cancel_edit') : undefined"
                         tooltipOptions="{ position: 'bottom' }" severity="secondary" />
+
+                    <Button v-if="enableJoin && !isEditingNetwork" icon="pi pi-sign-in" severity="secondary" outlined
+                        :label="screenWidth > 640 ? t('web.device_management.join_network') : undefined"
+                        :aria-label="t('web.device_management.join_network')"
+                        v-tooltip.bottom="screenWidth <= 640 ? t('web.device_management.join_network') : undefined"
+                        @click="showJoinDialog = true" />
 
                     <!-- Share QR quick button -->
                     <Button v-if="!isEditingNetwork && selectedInstanceId" icon="pi pi-qrcode"
@@ -771,8 +815,11 @@ onUnmounted(() => {
                 <p class="text-secondary text-center mb-6 max-w-md">
                     {{ t('web.device_management.select_existing_network_or_create_new') }}
                 </p>
-                <Button @click="newNetwork" :label="t('web.device_management.create_network')" icon="pi pi-plus"
-                    iconPos="left" />
+                <div class="flex gap-2 flex-wrap justify-center">
+                    <Button @click="newNetwork" :label="t('web.device_management.create_network')" icon="pi pi-plus" />
+                    <Button v-if="enableJoin" @click="showJoinDialog = true" icon="pi pi-sign-in" outlined
+                        :label="t('web.device_management.join_network')" severity="secondary" />
+                </div>
             </div>
         </div>
 
@@ -785,7 +832,10 @@ onUnmounted(() => {
 
         <ShareConfigDialog v-model:visible="showShareDialog" :toml-config="shareTomlConfig"
             :name="shareConfigName" :create-share="shareCreateFn" :revoke-share="shareRevokeFn"
-            :share-base-url="shareBaseUrl" />
+            :share-base-url="shareBaseUrl" :linux-install-script-url="linuxInstallScriptUrl" />
+        <JoinNetworkDialog v-if="enableJoin" v-model:visible="showJoinDialog" :api="api"
+            :sources="joinNetworkSources" :load-config="loadJoinNetworkConfig" :redeem-share-url="redeemShareUrl"
+            :default-hostname="defaultHostname" @joined="onJoined" />
     </div>
 </template>
 

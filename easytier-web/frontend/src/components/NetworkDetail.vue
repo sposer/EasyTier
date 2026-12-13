@@ -4,7 +4,8 @@ import { v4 as uuidv4 } from 'uuid';
 import { Button, Column, ConfirmDialog, DataTable, Dialog, Drawer, InputSwitch, InputText, Message, ProgressSpinner, ScrollPanel, Select, SelectButton, Skeleton, Tab, TabList, TabPanel, TabPanels, Tabs, Tag, useConfirm, useToast } from 'primevue';
 import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
-import { Config, NetworkTypes, ShareConfigDialog, UrlListInput, Utils, type Api } from 'easytier-frontend-lib';
+import { Config, JoinConfig, NetworkTypes, ShareConfigDialog, UrlListInput, Utils, type Api } from 'easytier-frontend-lib';
+import { resolveLinuxInstallScriptUrl } from '../modules/downloads';
 import AclPolicyTab from './AclPolicyTab.vue';
 import ApiClient, { type CentralNetworkDetail, type CentralNetworkMember, type NetworkCredential, type NodeAclRuleStat, type NodePeerInfo, type NodeRouteInfo, type TemporaryPeer } from '../modules/api';
 import { useLiveStore } from '../modules/live-store';
@@ -16,6 +17,9 @@ const router = useRouter();
 const toast = useToast();
 const confirm = useConfirm();
 const liveStore = useLiveStore();
+const linuxInstallScriptUrl = computed(() => resolveLinuxInstallScriptUrl(
+    null, liveStore?.publicInfo.value?.downloads_base_url ?? null, window.location.origin,
+));
 
 const props = defineProps({
     api: ApiClient,
@@ -491,6 +495,7 @@ const nodeLoggerSaving = ref(false);
 const nodeTomlConfig = ref<string | undefined>(undefined);
 const nodeConfigVisible = ref(false);
 const nodeShareVisible = ref(false);
+const nodeShareToml = ref('');
 
 const nodeShareName = computed(() => {
     const memberLabel = nodeDetailMember.value?.hostname_override
@@ -511,7 +516,14 @@ const revokeNodeShare = computed(() => api
 
 const openNodeShareQr = () => {
     if (!nodeTomlConfig.value) return;
-    nodeShareVisible.value = true;
+    try {
+        nodeShareToml.value = JoinConfig.sanitizeTomlForJoin(nodeTomlConfig.value);
+        nodeShareVisible.value = true;
+    } catch (error) {
+        const detail = error instanceof JoinConfig.JoinConfigError && error.code === 'credential_only'
+            ? t('web.device_management.join_credential_only') : t('web.device_management.join_invalid');
+        toast.add({ severity: 'error', summary: t('web.network_detail.share_qr'), detail, life: 5000 });
+    }
 };
 
 const loggerLevelOptions = computed(() => [
@@ -1648,7 +1660,8 @@ const switchTab = async (tab: string) => {
 
         <ShareConfigDialog
             v-model:visible="nodeShareVisible"
-            :toml-config="nodeTomlConfig ?? ''"
+            :toml-config="nodeShareToml"
+            :linux-install-script-url="linuxInstallScriptUrl"
             :name="nodeShareName"
             :create-share="createNodeShare"
             :revoke-share="revokeNodeShare"

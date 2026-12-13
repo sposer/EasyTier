@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { NetworkTypes, Utils, Api, RemoteManagement } from 'easytier-frontend-lib';
-import { computed } from 'vue';
+import { computed, ref, watch } from 'vue';
+import { useLiveStore } from '../modules/live-store';
+import { resolveLinuxInstallScriptUrl } from '../modules/downloads';
 import { useRoute, useRouter } from 'vue-router';
 import ApiClient from '../modules/api';
 
@@ -38,6 +40,48 @@ const selectedInstanceId = computed({
 });
 
 const remoteClient = computed<Api.RemoteClient>(() => props.api.get_remote_client(deviceId.value));
+const liveStore = useLiveStore();
+const linuxInstallScriptUrl = computed(() => resolveLinuxInstallScriptUrl(
+    null, liveStore?.publicInfo.value?.downloads_base_url ?? null, window.location.origin,
+));
+
+const joinOpen = ref(false);
+const otherDevices = computed(() => (props.deviceList ?? [])
+    .filter(dev => dev.machine_id !== deviceId.value && dev.running_network_instances?.length)
+    .sort((a, b) => Number(a.online === false) - Number(b.online === false)));
+const names = ref<Record<string, Record<string, Api.NetworkMeta>>>({});
+const otherDeviceNetworks = computed<Api.JoinNetworkSource[]>(() => otherDevices.value.flatMap(dev =>
+    (dev.running_network_instances ?? []).map(instanceId => ({
+        deviceId: dev.machine_id,
+        deviceLabel: dev.alias || dev.hostname || dev.machine_id.slice(0, 8),
+        instanceId,
+        networkName: names.value[dev.machine_id]?.[instanceId]?.network_name || instanceId.slice(0, 8),
+        online: dev.online,
+    })),
+));
+
+// Ignore heartbeat-only updates. Fetch one metadata batch per online device while joining.
+const sourceRevision = computed(() => joinOpen.value && JSON.stringify(otherDevices.value.map(dev =>
+    [dev.machine_id, dev.online, dev.running_network_instances],
+)));
+watch(sourceRevision, (revision, _, onCleanup) => {
+    if (!revision) {
+        names.value = {};
+        return;
+    }
+    let stale = false;
+    onCleanup(() => { stale = true; });
+    for (const dev of otherDevices.value) {
+        if (dev.online === false) continue;
+        props.api.get_remote_client(dev.machine_id).get_network_metas(dev.running_network_instances ?? [])
+            .then(({ metas }) => { if (!stale) names.value[dev.machine_id] = metas; })
+            .catch(() => { /* Keep the short instance ID if the device went offline. */ });
+    }
+});
+
+const loadJoinNetworkConfig = (source: Api.JoinNetworkSource) =>
+    props.api.get_remote_client(source.deviceId).get_network_config(source.instanceId);
+const redeemShareUrl = (url: string) => props.api.redeem_share(url);
 
 const newConfigGenerator = () => {
     const config = NetworkTypes.DEFAULT_NETWORK_CONFIG();
@@ -49,7 +93,10 @@ const newConfigGenerator = () => {
 
 <template>
     <RemoteManagement :api="remoteClient" v-model:instance-id="selectedInstanceId"
-        :new-config-generator="newConfigGenerator" />
+        :key="deviceId" :new-config-generator="newConfigGenerator" :linux-install-script-url="linuxInstallScriptUrl"
+        :join-network-sources="otherDeviceNetworks" :load-join-network-config="loadJoinNetworkConfig"
+        :redeem-share-url="redeemShareUrl" :default-hostname="deviceInfo?.hostname"
+        @join-visible="joinOpen = $event" @update="emits('update')" />
 </template>
 
 <style scoped>

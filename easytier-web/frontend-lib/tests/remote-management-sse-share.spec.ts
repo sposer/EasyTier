@@ -13,6 +13,8 @@ vi.mock('vue-i18n', () => ({
   }),
 }))
 
+const addToast = vi.hoisted(() => vi.fn())
+
 vi.mock('primevue', async () => {
   const PassThrough = defineComponent({
     props: ['visible', 'header', 'value', 'label'],
@@ -56,9 +58,11 @@ vi.mock('primevue', async () => {
   })
 
   const MenuStub = defineComponent({
-    setup(_, { expose }) {
+    props: ['model'],
+    setup(props, { expose }) {
       expose({ toggle: vi.fn() })
-      return () => h('div', { 'data-stub': 'menu' })
+      return () => h('div', { 'data-stub': 'menu' }, props.model.map((item: { icon: string; command: () => void }) =>
+        h('button', { class: item.icon, onClick: item.command })))
     },
   })
 
@@ -72,8 +76,18 @@ vi.mock('primevue', async () => {
     Message: PassThrough,
     Select: SelectStub,
     Tag: PassThrough,
+    Checkbox: defineComponent({
+      props: ['modelValue'], emits: ['update:modelValue'],
+      setup: (props, { emit }) => () => h('input', { type: 'checkbox', checked: props.modelValue,
+        onChange: () => emit('update:modelValue', !props.modelValue) }),
+    }),
+    Textarea: defineComponent({
+      props: ['modelValue'], emits: ['update:modelValue'],
+      setup: (props, { emit }) => () => h('textarea', { value: props.modelValue,
+        onInput: (e: Event) => emit('update:modelValue', (e.target as HTMLTextAreaElement).value) }),
+    }),
     useConfirm: () => ({ require: vi.fn() }),
-    useToast: () => ({ add: vi.fn() }),
+    useToast: () => ({ add: addToast }),
   }
 })
 
@@ -231,6 +245,165 @@ describe('RemoteManagement SSE subscription', () => {
   })
 })
 
+describe('RemoteManagement export and join', () => {
+  const global = {
+    directives: { tooltip: () => {} },
+    stubs: { Config: true, ConfigEditDialog: true, Status: true },
+  }
+  const joinButton = 'button[data-label="web.device_management.join_network"]'
+  const runButton = 'button[data-label="web.device_management.join_run"]'
+
+  it('shares a compact client config without requesting a full dump or showing a second GUI import action', async () => {
+    const api = createBaseApi({
+      get_node_toml_config: vi.fn(async () => 'hostname = "source"'),
+      subscribe_machine_events: (_, handlers) => {
+        handlers.onInstances?.({ running_inst_ids: [UUID_1], disabled_inst_ids: [] })
+        return vi.fn()
+      },
+    })
+    const wrapper = mount(RemoteManagement, { props: { api, instanceId: INST_1 }, global })
+    try {
+      await flushPromises()
+      expect(wrapper.find(joinButton).exists()).toBe(false)
+      await wrapper.get('button[aria-label="web.device_management.share_qr"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.getComponent(ShareConfigDialog).props('tomlConfig')).toBe('dhcp = true\n[network_identity]\nnetwork_name = "office"\n')
+      expect(api.get_node_toml_config).not.toHaveBeenCalled()
+      expect(api.generate_config).not.toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('exports the live node dump, falling back for stopped instances and blank responses', async () => {
+    const dump = vi.fn().mockResolvedValueOnce('hostname = "live"').mockRejectedValueOnce(new Error('stopped')).mockResolvedValueOnce('  ')
+    const api = createBaseApi({ get_node_toml_config: dump })
+    const createUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:stub')
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    const wrapper = mount(RemoteManagement, { props: { api, instanceId: INST_1 }, global })
+    try {
+      await flushPromises()
+      for (const expected of ['hostname = "live"', 'hostname = "office-node"\n', 'hostname = "office-node"\n']) {
+        await wrapper.get('button.pi-download').trigger('click')
+        await flushPromises()
+        expect(await (createUrl.mock.calls.at(-1)?.[0] as Blob).text()).toBe(expected)
+      }
+      expect(dump).toHaveBeenCalledWith(INST_1)
+      expect(api.generate_config).toHaveBeenCalledTimes(2)
+    } finally {
+      wrapper.unmount()
+      vi.restoreAllMocks()
+    }
+  })
+
+  it('joins another device from the empty state, saves and selects a fresh instance', async () => {
+    const api = createBaseApi()
+    const source = { deviceId: 'device', deviceLabel: 'BOB', instanceId: INST_2, networkName: 'office' }
+    const loadJoinNetworkConfig = vi.fn(async () => ({ ...DEFAULT_NETWORK_CONFIG(), instance_id: INST_2, network_name: 'office' }))
+    const wrapper = mount(RemoteManagement, { global, props: {
+      api, joinNetworkSources: [source], loadJoinNetworkConfig, defaultHostname: 'target',
+    } })
+    try {
+      await flushPromises()
+      expect(wrapper.findAll(joinButton)).toHaveLength(2)
+      await wrapper.findAll(joinButton)[1].trigger('click')
+      expect(wrapper.text()).toContain('BOB')
+      await wrapper.get(`li ${runButton}`).trigger('click')
+      await flushPromises()
+      expect(loadJoinNetworkConfig).toHaveBeenCalledWith(source)
+      const [cfg, save] = vi.mocked(api.run_network).mock.calls[0]
+      expect(save).toBe(true)
+      expect(cfg).toMatchObject({ network_name: 'office', hostname: 'target', listener_urls: [], dhcp: true })
+      expect(cfg.instance_id).not.toBe(INST_2)
+      expect(wrapper.emitted('update:instanceId')).toContainEqual([cfg.instance_id])
+      expect(wrapper.find('textarea').exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('blocks credential-only QR sharing and joining even when keeping host settings', async () => {
+    const config = { ...DEFAULT_NETWORK_CONFIG(), network_name: '', secure_mode: { enabled: true, local_private_key: 'private' } }
+    const api = createBaseApi({
+      get_network_config: vi.fn(async () => config), get_node_toml_config: vi.fn(),
+      parse_config: vi.fn(async () => ({ config })),
+      subscribe_machine_events: (_, handlers) => {
+        handlers.onInstances?.({ running_inst_ids: [UUID_1], disabled_inst_ids: [] })
+        return vi.fn()
+      },
+    })
+    const wrapper = mount(RemoteManagement, { global, props: { api, instanceId: INST_1, joinNetworkSources: [] } })
+    try {
+      await flushPromises()
+      await wrapper.get('button[aria-label="web.device_management.share_qr"]').trigger('click')
+      await flushPromises()
+      expect(api.get_node_toml_config).not.toHaveBeenCalled()
+      expect(api.generate_config).not.toHaveBeenCalled()
+      expect(wrapper.getComponent(ShareConfigDialog).props('visible')).toBe(false)
+      expect(addToast).toHaveBeenCalledWith(expect.objectContaining({
+        severity: 'error', detail: 'web.device_management.join_credential_only',
+      }))
+      await wrapper.get(joinButton).trigger('click')
+      await wrapper.get('textarea').setValue('[secure_mode]\nenabled = true')
+      await wrapper.get('input[type="checkbox"]').setValue(false)
+      await wrapper.get(runButton).trigger('click')
+      await flushPromises()
+      expect(api.run_network).not.toHaveBeenCalled()
+      expect(wrapper.text()).toContain('web.device_management.join_credential_only')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it.each([true, false])('redeems and parses a share before running with DHCP sanitization %s', async strip => {
+    const toml = 'hostname = "origin"'
+    const url = 'https://example.org/api/v1/shares/code'
+    const redeemShareUrl = vi.fn(async () => toml)
+    const config = { ...DEFAULT_NETWORK_CONFIG(), instance_id: INST_1, dhcp: false, hostname: 'origin', virtual_ipv4: '10.1.2.3' }
+    const api = createBaseApi({ parse_config: vi.fn(async () => ({ config })) })
+    const wrapper = mount(RemoteManagement, { global, props: { api, instanceId: INST_1, redeemShareUrl } })
+    try {
+      await flushPromises()
+      await wrapper.get(joinButton).trigger('click')
+      await wrapper.get('textarea').setValue(url)
+      if (!strip) await wrapper.get('input[type="checkbox"]').setValue(false)
+      await wrapper.get(runButton).trigger('click')
+      await flushPromises()
+      expect(redeemShareUrl).toHaveBeenCalledWith(url)
+      expect(api.parse_config).toHaveBeenCalledWith(toml)
+      const [joined, save] = vi.mocked(api.run_network).mock.calls[0]
+      expect(save).toBe(true)
+      expect(joined).toMatchObject(strip ? { dhcp: true, hostname: '', virtual_ipv4: '' }
+        : { dhcp: false, hostname: 'origin', virtual_ipv4: '10.1.2.3' })
+      expect(joined.instance_id).toBeTruthy()
+      expect(joined.instance_id).not.toBe(INST_1)
+      expect(wrapper.emitted('update:instanceId')).toContainEqual([joined.instance_id])
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('rejects redeemed share tickets containing misplaced root-level identity fields', async () => {
+    const url = 'https://example.org/api/v1/shares/bad-ticket'
+    const redeemShareUrl = vi.fn(async () => 'dhcp = true\nnetwork_name = "office"\nnetwork_secret = "example"\n')
+    const api = createBaseApi({ parse_config: vi.fn() })
+    const wrapper = mount(RemoteManagement, { global, props: { api, instanceId: INST_1, redeemShareUrl } })
+    try {
+      await flushPromises()
+      await wrapper.get(joinButton).trigger('click')
+      await wrapper.get('textarea').setValue(url)
+      await wrapper.get(runButton).trigger('click')
+      await flushPromises()
+      expect(redeemShareUrl).toHaveBeenCalledWith(url)
+      expect(api.parse_config).not.toHaveBeenCalled()
+      expect(api.run_network).not.toHaveBeenCalled()
+      expect(wrapper.text()).toContain('web.device_management.join_invalid')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+})
+
 describe('ShareConfigDialog', () => {
   it('creates a server share ticket, renders QR, and revokes it on demand', async () => {
     const share: ShareSummary = {
@@ -270,6 +443,16 @@ describe('ShareConfigDialog', () => {
       'easytier://import?share=https%3A%2F%2Fet.heue.top%2Fapi%2Fv1%2Fshares%2Fshare-abc123',
     )
     expect(wrapper.find('img').attributes('src')).toContain('data:image/svg+xml')
+
+    expect(wrapper.findAll('code')).toHaveLength(1)
+    await wrapper.setProps({ linuxInstallScriptUrl: 'https://dl.example/install.sh?a=1&b=2' })
+    expect(wrapper.find('code').text()).toMatch(/^easytier:\/\/import/)
+    const command = "curl -fsSL 'https://dl.example/install.sh?a=1&b=2' | sudo bash -s -- --version latest --share https://et.heue.top/api/v1/shares/share-abc123"
+    expect(wrapper.findAll('code')[1].text()).toBe(command)
+    const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined)
+    await wrapper.get('button[data-label="share_copy_command"]').trigger('click')
+    expect(write).toHaveBeenCalledWith(command)
+    write.mockRestore()
 
     const revokeButton = wrapper.find('button[data-label="share_qr_revoke"]')
     expect(revokeButton.exists()).toBe(true)

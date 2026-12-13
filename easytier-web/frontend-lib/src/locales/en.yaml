@@ -113,6 +113,8 @@ share_qr_revoked: This share code has been revoked and can no longer be redeemed
 share_qr_expires: "Expires {time}"
 share_qr_remaining: "{remaining} / {max} left"
 share_qr_copy_link: Copy Link
+share_linux_join: Join on Linux
+share_copy_command: Copy Command
 share_qr_copy_failed: Could not copy link. Select and copy manually.
 share_qr_use_offline: Use offline QR instead
 share_qr_use_server: Switch back to server ticket
@@ -561,6 +563,15 @@ web:
     network: Network
     select_network: Select Network
     create_network: Create Network
+    join_network: Join Network
+    join_sources: Existing Device Networks
+    join_input: Share Link / QR URI / TOML
+    join_dhcp: Auto-assign IP and strip host settings (DHCP)
+    join_run: Join & Run
+    join_invalid: Enter a valid share link, QR URI or EasyTier TOML
+    join_share_error: Could not redeem the share. Check the link or request a new one.
+    join_failed: Could not join the network. Check the configuration and device connection.
+    join_credential_only: This network requires a separate credential. Ask the administrator to issue one for the new device.
     cancel_edit: Cancel Edit
     more_actions: More Actions
     edit_as_file: Edit as File

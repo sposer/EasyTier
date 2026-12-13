@@ -2,6 +2,10 @@
 
 export const MAX_INLINE_CONFIG_QR_LENGTH = 2200;
 
+// Quote installer arguments containing shell operators, expansions or whitespace.
+export const shellQuote = (value: string): string =>
+    /^[A-Za-z0-9_./:@%-]+$/.test(value) ? value : `'${value.replace(/'/g, "'\\''")}'`;
+
 export function utf8ToBase64Url(text: string): string {
     const bytes = new TextEncoder().encode(text);
     let binary = '';

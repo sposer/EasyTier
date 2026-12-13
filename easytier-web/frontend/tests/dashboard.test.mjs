@@ -251,6 +251,34 @@ test('device search, sort, expansion and routed drawer survive reload and histor
     await page.locator('.console-device-drawer').waitFor();
 });
 
+test('device drawer loads join sources on demand and starts the network on the selected device', async t => {
+    const { page, state } = await open(t, `/h/deviceList/device/${id(2)}`, { viewport: { width: 390, height: 844 } }, state => {
+        state.machines[0].online = true;
+        state.machines[1].online = true;
+    });
+    const sourcePath = `/machines/${id(1)}/networks/metas`;
+    const toolbar = page.locator('.console-device-drawer .network-header');
+    await toolbar.waitFor();
+    assert.ok(!state.requests.some(r => r.path === sourcePath));
+    await toolbar.getByRole('button', { name: 'Join Network' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Join Network', exact: true });
+    const source = dialog.getByRole('listitem').filter({ hasText: 'Amsterdam gateway' });
+    await source.getByText('Engineering').waitFor();
+    assert.equal(state.requests.filter(r => r.path === sourcePath).length, 1);
+    assert.ok(await dialog.getByRole('checkbox').isChecked());
+    await dialog.getByRole('textbox').fill('not a configuration');
+    await dialog.getByRole('button', { name: 'Join & Run' }).last().click();
+    await dialog.getByRole('alert').waitFor();
+    await source.getByRole('button', { name: 'Join & Run' }).click();
+    await dialog.waitFor({ state: 'hidden' });
+    const { config, save } = state.writes.find(w => w.path === `/machines/${id(2)}/networks` && w.method === 'POST').payload;
+    assert.equal(save, true);
+    assert.equal(config.hostname, 'Build server');
+    assert.equal(config.network_name, 'Engineering');
+    assert.notEqual(config.instance_id, id(100));
+    await page.waitForURL(`**/device/${id(2)}/${config.instance_id}`);
+});
+
 test('device list card view toggle renders cards and persists across reload', async t => {
     const { page } = await open(t, '/h/deviceList');
     const table = page.locator('.desktop-list');
