@@ -1,12 +1,16 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { createServer } from 'vite';
 
 let vite;
 let createWorkspaceLiveStore;
 
 before(async () => {
-    vite = await createServer({ server: { middlewareMode: true }, appType: 'custom', logLevel: 'silent' });
+    vite = await createServer({
+        root: fileURLToPath(new URL('..', import.meta.url)),
+        server: { middlewareMode: true }, appType: 'custom', logLevel: 'silent',
+    });
     ({ createWorkspaceLiveStore } = await vite.ssrLoadModule('/src/modules/live-store.ts'));
 });
 

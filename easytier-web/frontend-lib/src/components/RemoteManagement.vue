@@ -119,7 +119,9 @@ const instanceList = computed(() => Array.from(instanceIds.value, uuid => ({
     uuid,
     meta: networkMetaCache.value[uuid],
 })));
-watch(instanceIds, ids => {
+watch([instanceIds, instanceId], ([ids, selected]) => {
+    // A fresh instance snapshot can recover missing metadata after a disconnect.
+    if (selected && ids.has(selected)) void loadNetworkMetas([selected]);
     for (const id of Object.keys(networkMetaCache.value)) {
         if (!ids.has(id)) delete networkMetaCache.value[id];
     }
@@ -135,7 +137,6 @@ const selectedInstanceId = computed({
     }
 });
 watch(() => selectedInstanceId.value?.uuid, async id => {
-    if (id) void loadNetworkMetas([id]);
     if (networkIsDisabled.value || isEditingNetwork.value) {
         await loadCurrentNetworkConfig();
     } else if (!sseActive) {

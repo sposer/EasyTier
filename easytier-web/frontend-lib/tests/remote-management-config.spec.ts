@@ -164,6 +164,33 @@ async function settleRemoteManagement() {
 }
 
 describe('RemoteManagement metadata', () => {
+  it('recovers missing metadata on the next instance snapshot without refetching cached names', async () => {
+    let events!: import('../src/modules/api').MachineEventHandlers
+    const api = {
+      subscribe_machine_events(_: string, handlers: typeof events) {
+        events = handlers
+        return () => {}
+      },
+      get_network_metas: vi.fn(async () => ({ metas: { [INSTANCE_ID]: { network_name: 'office', config_permission: 7 } } }))
+        .mockResolvedValueOnce({ metas: {} }),
+    }
+    const wrapper = mount(RemoteManagement, {
+      props: { api: api as unknown as import('../src/modules/api').RemoteClient, instanceId: INSTANCE_ID },
+      global: { directives: { tooltip: () => {} }, stubs: { Config: true, ConfigEditDialog: true, Status: true } },
+    })
+    try {
+      await flushPromises()
+      for (let i = 0; i < 3; i++) {
+        events.onInstances?.({ running_inst_ids: [INSTANCE_UUID], disabled_inst_ids: [] })
+        await flushPromises()
+      }
+      expect(wrapper.get('[data-stub="select"]').text()).toContain('office')
+      expect(api.get_network_metas).toHaveBeenCalledTimes(2)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('refreshes a restarted UUID without reloading the editor or accepting late metadata', async () => {
     let started!: (id: string) => void
     const unsubscribe = vi.fn()
