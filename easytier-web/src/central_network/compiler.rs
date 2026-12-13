@@ -121,7 +121,9 @@ pub fn compile(intent: &CentralNetworkIntent) -> Result<CompiledNetwork, Compile
                 dhcp: Some(address.is_none()),
                 virtual_ipv4: address.map(|address| address.to_string()),
                 network_length,
-                hostname: member.hostname.clone(),
+                // Central owns the override: an empty string restores the device
+                // default, whereas None leaves the running hostname unmanaged.
+                hostname: Some(member.hostname.clone().unwrap_or_default()),
                 network_name: Some(intent.network_name.clone()),
                 network_secret: (!temporary).then(|| intent.network_secret.clone()),
                 networking_method: Some(networking_method as i32),

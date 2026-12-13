@@ -425,13 +425,23 @@ impl ClientManager {
         user_id: UserIdInDb,
         machine_id: uuid::Uuid,
     ) {
+        self.invalidate_managed_runtime(user_id, machine_id, None)
+            .await;
+    }
+
+    pub(crate) async fn invalidate_managed_runtime(
+        &self,
+        user_id: UserIdInDb,
+        machine_id: uuid::Uuid,
+        published_revision: Option<&str>,
+    ) {
         if self
             .storage
             .invalidate_managed_runtime_state(user_id, machine_id)
             && let Some(session) = self.get_session_by_machine_id(user_id, &machine_id)
         {
             session
-                .notify_managed_runtime_state_changed(user_id, machine_id, None)
+                .notify_managed_runtime_state_changed(user_id, machine_id, published_revision)
                 .await;
         }
     }
