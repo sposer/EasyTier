@@ -6,12 +6,14 @@ import { useI18n } from 'vue-i18n';
 const props = withDefaults(defineProps<{
     value: string;
     size?: number;
+    margin?: number;
     alt?: string;
     caption?: string;
     errorCorrectionLevel?: 'L' | 'M' | 'Q' | 'H';
     loading?: boolean;
 }>(), {
     size: 200,
+    margin: 4,
     alt: 'QR code',
     caption: '',
     errorCorrectionLevel: 'M',
@@ -24,12 +26,11 @@ const renderError = ref('');
 
 const boxStyle = computed(() => ({
     width: `${props.size}px`,
-    height: `${props.size}px`,
 }));
 
 watch(
-    [() => props.value, () => props.errorCorrectionLevel],
-    async ([nextValue, level], _, onCleanup) => {
+    [() => props.value, () => props.errorCorrectionLevel, () => props.margin],
+    async ([nextValue, level, qrMargin], _, onCleanup) => {
         let active = true;
         onCleanup(() => { active = false; });
         dataUrl.value = '';
@@ -40,9 +41,9 @@ watch(
             const svg = await QRCode.toString(trimmed, {
                 type: 'svg',
                 errorCorrectionLevel: level,
-                margin: 2,
+                margin: qrMargin,
                 color: {
-                    dark: '#0f172a',
+                    dark: '#000000',
                     light: '#ffffff',
                 },
             });
@@ -84,25 +85,36 @@ watch(
     flex-direction: column;
     align-items: center;
     gap: 0.5rem;
+    max-width: 100%;
+    min-width: 0;
 }
 
 .et-qr-frame {
     display: flex;
     align-items: center;
     justify-content: center;
+    max-width: 100%;
+    aspect-ratio: 1 / 1;
+    height: auto;
     padding: 0.5rem;
     background: #ffffff;
-    border: 1px solid rgba(15, 23, 42, 0.12);
+    border: 1px solid rgba(15, 23, 42, 0.14);
     border-radius: 0.75rem;
-    box-shadow: 0 2px 10px rgba(15, 23, 42, 0.06);
+    box-shadow: 0 2px 10px rgba(15, 23, 42, 0.08);
     box-sizing: border-box;
     overflow: hidden;
+}
+
+:global(html.app-dark) .et-qr-frame {
+    border-color: rgba(255, 255, 255, 0.22);
+    box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45);
 }
 
 .et-qr-image {
     width: 100%;
     height: 100%;
     display: block;
+    image-rendering: crisp-edges;
     image-rendering: pixelated;
 }
 
@@ -132,7 +144,7 @@ watch(
 .et-qr-caption {
     margin: 0;
     font-size: 0.75rem;
-    color: var(--text-color-secondary, #64748b);
+    color: var(--p-text-muted-color, var(--text-color-secondary, #64748b));
     text-align: center;
     max-width: 18rem;
 }

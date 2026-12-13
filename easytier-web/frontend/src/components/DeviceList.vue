@@ -5,9 +5,11 @@ import Tooltip from 'primevue/tooltip';
 import { useRoute, useRouter } from 'vue-router';
 import { Utils } from 'easytier-frontend-lib';
 import DeviceDetails from './DeviceDetails.vue';
+import DeviceIdentity from './DeviceIdentity.vue';
 import EnrollPanel from './EnrollPanel.vue';
 import { useI18n } from 'vue-i18n'
 import ApiClient from '../modules/api';
+import { deviceDisplayName, deviceLocationText, deviceShortVersion, filterAndSortDevices } from '../modules/device-display';
 import { useLiveStore } from '../modules/live-store';
 
 const { t } = useI18n()
@@ -63,7 +65,7 @@ const deviceManageVisible = computed<boolean>({
 
 const selectedDeviceHostname = computed<string | undefined>(() => {
     const device = deviceList.value?.find((device) => device.machine_id === selectedDeviceId.value);
-    return device ? deviceName(device) : undefined;
+    return device ? deviceDisplayName(device) : undefined;
 });
 
 // 处理设备管理
@@ -89,9 +91,6 @@ const handleDeleteDevice = (device: Utils.DeviceInfo) => {
     deleteAlsoBlock.value = true;
     deleteVisible.value = true;
 };
-
-// 别名仅改变控制台内的显示名，不影响设备上报的主机名
-const deviceName = (device: Utils.DeviceInfo) => device.alias || device.hostname || device.machine_id;
 
 const aliasVisible = ref(false);
 const aliasTarget = ref<Utils.DeviceInfo | null>(null);
@@ -139,21 +138,10 @@ const confirmDeleteDevice = async () => {
 };
 
 // 搜索过滤 + 预排序：离线设备始终排在在线设备之后；列排序交给 DataTable
-const sortedDeviceList = computed(() => {
-    const query = search.value.trim().toLocaleLowerCase();
-    return (deviceList.value ?? [])
-        .filter(device => `${device.alias ?? ''} ${device.hostname ?? ''} ${device.public_ip ?? ''}`.toLocaleLowerCase().includes(query))
-        .sort((a, b) => {
-            const online = Number(b.online === true) - Number(a.online === true);
-            if (online !== 0) return online;
-            return (deviceName(a) ?? '').localeCompare(deviceName(b) ?? '');
-        });
-});
+const sortedDeviceList = computed(() => filterAndSortDevices(deviceList.value ?? [], search.value));
 
-const locationText = (device: Utils.DeviceInfo) => {
-    const parts = [device.location?.country, device.location?.region, device.location?.city].filter(Boolean);
-    return parts.length ? parts.join(' · ') : t('web.device.unknown_location');
-};
+const locationText = (device: Utils.DeviceInfo) =>
+    deviceLocationText(device, t('web.device.unknown_location'));
 </script>
 
 <template>
@@ -209,11 +197,7 @@ const locationText = (device: Utils.DeviceInfo) => {
                     <Column field="hostname" :header="t('web.device.hostname')" sortable>
                         <template #body="{ data }">
                             <button class="entity-link" @click="handleDeviceManagement(data)">
-                                <span class="status-dot" :class="data.online ? 'online' : 'offline'"></span>
-                                <span class="min-w-0">
-                                    <span class="preview-name">{{ deviceName(data) }}</span>
-                                    <span v-if="data.alias && data.hostname" class="preview-secondary mono-value">{{ data.hostname }}</span>
-                                </span>
+                                <DeviceIdentity :device="data" />
                             </button>
                         </template>
                     </Column>
@@ -222,7 +206,7 @@ const locationText = (device: Utils.DeviceInfo) => {
                     </Column>
                     <Column field="running_network_count" :header="t('web.device.networks')" sortable style="width: 7rem" />
                     <Column field="easytier_version" :header="t('web.device.version')" sortable style="width: 7rem">
-                        <template #body="{ data }"><span class="mono-value muted">v{{ (data.easytier_version || '?').split('-')[0] }}</span></template>
+                        <template #body="{ data }"><span class="mono-value muted">{{ deviceShortVersion(data.easytier_version) }}</span></template>
                     </Column>
                     <Column :header="t('web.device.last_seen')" style="width: 10rem">
                         <template #body="{ data }"><span v-if="!data.online && data.last_seen" class="muted">{{ data.last_seen.replace('T', ' ').slice(5, 16) }}</span><span v-else class="muted">—</span></template>
@@ -249,13 +233,9 @@ const locationText = (device: Utils.DeviceInfo) => {
                         :class="{ offline: !device.online }">
                         <div class="device-card-title">
                             <button class="entity-link" @click="handleDeviceManagement(device)">
-                                <span class="status-dot" :class="device.online ? 'online' : 'offline'"></span>
-                                <span class="min-w-0">
-                                    <span class="preview-name">{{ deviceName(device) }}</span>
-                                    <span v-if="device.alias && device.hostname" class="preview-secondary mono-value">{{ device.hostname }}</span>
-                                </span>
+                                <DeviceIdentity :device="device" />
                             </button>
-                            <span class="mono-value muted shrink-0">v{{ (device.easytier_version || '?').split('-')[0] }}</span>
+                            <span class="mono-value muted shrink-0">{{ deviceShortVersion(device.easytier_version) }}</span>
                         </div>
                         <p class="preview-secondary">{{ locationText(device) }}</p>
                         <div class="device-card-actions">
@@ -276,10 +256,9 @@ const locationText = (device: Utils.DeviceInfo) => {
                     <article v-for="device in sortedDeviceList" :key="device.machine_id" class="mobile-list-item">
                         <div class="flex items-center justify-between gap-3">
                             <button class="entity-link" @click="handleDeviceManagement(device)">
-                                <span class="status-dot" :class="device.online ? 'online' : 'offline'"></span>
-                                <span class="preview-name">{{ deviceName(device) }}</span>
+                                <DeviceIdentity :device="device" />
                             </button>
-                            <span class="mono-value muted">v{{ (device.easytier_version || '?').split('-')[0] }}</span>
+                            <span class="mono-value muted">{{ deviceShortVersion(device.easytier_version) }}</span>
                         </div>
                         <p class="preview-secondary">{{ locationText(device) }} · {{ device.running_network_count }} {{ t('web.console.instances') }}</p>
                         <details>

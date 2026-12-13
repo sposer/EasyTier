@@ -52,6 +52,7 @@ const revoked = ref(false);
 const errorMessage = ref('');
 const copied = ref('');
 const useOfflineFallback = ref(false);
+const qrZoomVisible = ref(false);
 let requestSeq = 0;
 
 const supportsServerShare = computed(() => typeof props.createShare === 'function');
@@ -74,6 +75,18 @@ const activeQrUri = computed(() => {
     }
     if (!props.tomlConfig || inlineTooLarge.value) return '';
     return inlineUri.value;
+});
+
+// decision: scale QR size up and lower error correction to L for long inline URIs; not fixed 216px ECL M because dense offline configs drop below 2px per module and fail phone scanning in dark mode.
+const qrErrorCorrectionLevel = computed<'L' | 'M'>(() => (
+    activeQrUri.value.length > 260 ? 'L' : 'M'
+));
+
+const qrDisplaySize = computed(() => {
+    const length = activeQrUri.value.length;
+    if (length > 700) return 336;
+    if (length > 260) return 296;
+    return 256;
 });
 
 const formattedExpiry = computed(() => {
@@ -121,6 +134,7 @@ async function handleRevoke() {
         share.value = null;
         revoked.value = true;
         copied.value = '';
+        qrZoomVisible.value = false;
     } catch (err: any) {
         errorMessage.value = err?.response?.data?.message ?? err?.message ?? String(err);
     } finally {
@@ -157,6 +171,7 @@ async function copyText(uri: string) {
     if (!ok) {
         const textarea = document.createElement('textarea');
         textarea.value = uri;
+        textarea.setAttribute('readonly', '');
         textarea.style.position = 'fixed';
         textarea.style.opacity = '0';
         document.body.appendChild(textarea);
@@ -181,12 +196,14 @@ watch(visible, (open) => {
         revoked.value = false;
         errorMessage.value = '';
         copied.value = '';
+        qrZoomVisible.value = false;
         useOfflineFallback.value = !supportsServerShare.value;
         if (supportsServerShare.value && props.tomlConfig.trim()) {
             void generateServerShare();
         }
     } else {
         requestSeq++;
+        qrZoomVisible.value = false;
     }
 });
 
@@ -202,7 +219,7 @@ watch(() => props.tomlConfig, (next) => {
         v-model:visible="visible"
         modal
         :header="name ? `${t('share_qr_title')} · ${name}` : t('share_qr_title')"
-        :style="{ width: 'min(34rem, 94vw)' }"
+        :style="{ width: 'min(520px, 94vw)' }"
         class="share-config-dialog"
     >
         <div class="share-dialog-body">
@@ -269,13 +286,24 @@ watch(() => props.tomlConfig, (next) => {
                 <QrCodeBox
                     :value="activeQrUri"
                     :loading="creating"
-                    :size="216"
+                    :size="qrDisplaySize"
+                    :margin="4"
+                    :error-correction-level="qrErrorCorrectionLevel"
                     :alt="t('share_qr_alt')"
                 />
 
-                <div v-if="isServerMode && share" class="share-meta-row">
-                    <Tag severity="secondary" :value="t('share_qr_expires', { time: formattedExpiry })" />
-                    <Tag severity="info" :value="t('share_qr_remaining', { remaining: share.remaining_uses, max: share.max_uses })" />
+                <div v-if="(activeQrUri && !creating) || (isServerMode && share)" class="share-meta-row">
+                    <Tag v-if="isServerMode && share" severity="secondary" :value="t('share_qr_expires', { time: formattedExpiry })" />
+                    <Tag v-if="isServerMode && share" severity="info" :value="t('share_qr_remaining', { remaining: share.remaining_uses, max: share.max_uses })" />
+                    <Button
+                        v-if="activeQrUri && !creating"
+                        :label="t('share_qr_enlarge')"
+                        icon="pi pi-search-plus"
+                        severity="secondary"
+                        text
+                        size="small"
+                        @click="qrZoomVisible = true"
+                    />
                 </div>
             </div>
 
@@ -287,17 +315,24 @@ watch(() => props.tomlConfig, (next) => {
                     severity="secondary"
                     outlined
                     size="small"
+                    class="share-copy-btn"
                     @click="copyText(activeQrUri)"
                 />
             </div>
 
-            <section v-if="linuxJoinCommand" class="flex flex-col gap-2">
-                <h3 class="text-sm font-medium">{{ t('share_linux_join') }}</h3>
+            <section v-if="linuxJoinCommand" class="share-command-section">
+                <h3 class="share-section-title">{{ t('share_linux_join') }}</h3>
                 <div class="share-uri-box">
                     <code class="share-uri-code linux-command">{{ linuxJoinCommand }}</code>
-                    <Button :icon="copied === linuxJoinCommand ? 'pi pi-check' : 'pi pi-copy'"
+                    <Button
+                        :icon="copied === linuxJoinCommand ? 'pi pi-check' : 'pi pi-copy'"
                         :label="copied === linuxJoinCommand ? t('config_copied') : t('share_copy_command')"
-                        severity="secondary" outlined size="small" @click="copyText(linuxJoinCommand)" />
+                        severity="secondary"
+                        outlined
+                        size="small"
+                        class="share-copy-btn"
+                        @click="copyText(linuxJoinCommand)"
+                    />
                 </div>
             </section>
 
@@ -333,19 +368,50 @@ watch(() => props.tomlConfig, (next) => {
             </div>
         </template>
     </Dialog>
+
+    <Dialog
+        v-if="qrZoomVisible && activeQrUri && !revoked"
+        v-model:visible="qrZoomVisible"
+        modal
+        dismissableMask
+        :header="t('share_qr_zoom_title')"
+        :style="{ width: 'min(520px, 96vw)' }"
+        class="share-qr-zoom-dialog"
+    >
+        <div class="share-qr-zoom-body">
+            <QrCodeBox
+                :value="activeQrUri"
+                :size="440"
+                :margin="4"
+                :error-correction-level="qrErrorCorrectionLevel"
+                :alt="t('share_qr_alt')"
+            />
+        </div>
+    </Dialog>
 </template>
 
 <style scoped>
 .share-dialog-body {
+    --share-muted: var(--p-text-muted-color, var(--text-color-secondary, #64748b));
+    --share-code-bg: var(--p-form-field-filled-background, var(--p-content-hover-background, var(--surface-ground, #f8fafc)));
+    --share-code-fg: var(--p-text-color, var(--p-form-field-color, var(--text-color, #0f172a)));
+    --share-code-border: var(--p-content-border-color, var(--p-form-field-border-color, var(--surface-border, #cbd5e1)));
     display: flex;
     flex-direction: column;
     gap: 1rem;
 }
 
+:global(html.app-dark) .share-dialog-body {
+    --share-muted: var(--p-text-muted-color, #a1a1aa);
+    --share-code-bg: var(--p-form-field-filled-background, var(--p-content-hover-background, #27272a));
+    --share-code-fg: var(--p-text-color, var(--p-form-field-color, #f8fafc));
+    --share-code-border: var(--p-content-border-color, var(--p-form-field-border-color, #3f3f46));
+}
+
 .share-dialog-lead {
     margin: 0;
-    font-size: 0.875rem;
-    color: var(--text-color-secondary, #64748b);
+    font-size: max(0.875rem, 13px);
+    color: var(--share-muted);
     line-height: 1.5;
 }
 
@@ -364,9 +430,9 @@ watch(() => props.tomlConfig, (next) => {
 }
 
 .share-control label {
-    font-size: 0.75rem;
+    font-size: max(0.75rem, 12px);
     font-weight: 500;
-    color: var(--text-color-secondary, #64748b);
+    color: var(--share-muted);
 }
 
 .share-qr-stage {
@@ -374,39 +440,66 @@ watch(() => props.tomlConfig, (next) => {
     flex-direction: column;
     align-items: center;
     gap: 0.75rem;
-    padding: 0.75rem 0;
+    padding: 0.5rem 0;
+}
+
+.share-qr-zoom-body {
+    display: flex;
+    justify-content: center;
+    padding: 0.5rem 0;
 }
 
 .share-meta-row {
     display: flex;
     flex-wrap: wrap;
+    align-items: center;
     justify-content: center;
     gap: 0.5rem;
+}
+
+.share-command-section {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+}
+
+.share-section-title {
+    margin: 0;
+    font-size: max(0.875rem, 13px);
+    font-weight: 600;
+    color: var(--share-code-fg);
 }
 
 .share-uri-box {
     display: flex;
     align-items: center;
-    gap: 0.5rem;
-    padding: 0.5rem 0.625rem;
+    gap: 0.625rem;
+    padding: 0.625rem 0.75rem;
     border-radius: 0.5rem;
-    background: var(--surface-ground, #f8fafc);
-    border: 1px solid var(--surface-border, #e2e8f0);
+    background: var(--share-code-bg);
+    color: var(--share-code-fg);
+    border: 1px solid var(--share-code-border);
 }
 
 .share-uri-code {
     flex: 1;
     min-width: 0;
+    max-height: 5.5rem;
+    overflow-y: auto;
+    overscroll-behavior: contain;
     font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-    font-size: 0.75rem;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-
-.linux-command {
+    font-size: max(0.8125rem, 12px);
+    line-height: 1.5;
+    color: var(--share-code-fg);
     white-space: normal;
     overflow-wrap: anywhere;
+    word-break: break-all;
+    user-select: all;
+    cursor: text;
+}
+
+.share-copy-btn {
+    flex-shrink: 0;
 }
 
 .share-error-box {
@@ -439,6 +532,15 @@ watch(() => props.tomlConfig, (next) => {
 
     .share-controls-row > :last-child {
         grid-column: 1 / -1;
+    }
+
+    .share-uri-box {
+        flex-direction: column;
+        align-items: stretch;
+    }
+
+    .share-copy-btn {
+        align-self: flex-end;
     }
 }
 </style>

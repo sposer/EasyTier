@@ -11,14 +11,14 @@
   --text-color: var(--p-text-color);
   --text-color-secondary: var(--p-text-muted-color);
   --primary-color: var(--p-primary-color);
-}
-
-.web-console {
   --console-ground: var(--p-surface-50);
   --console-panel: var(--p-surface-0);
   --console-border: var(--p-surface-200);
   --console-muted: var(--p-surface-500);
   --console-stripe: var(--p-surface-50);
+}
+
+.web-console {
   min-height: 100dvh;
   background: var(--console-ground);
   color: var(--p-text-color);
@@ -185,8 +185,14 @@
 .device-details .detail-item { border-bottom: 0; }
 @media (max-width: 767px) { .device-details { grid-template-columns: 1fr; } }
 
-html.app-dark { --surface-ground: var(--p-surface-950); }
-html.app-dark .web-console { --console-ground: var(--p-surface-950); --console-panel: var(--p-surface-900); --console-border: var(--p-surface-800); --console-muted: var(--p-surface-400); --console-stripe: var(--p-surface-800); }
+html.app-dark {
+  --surface-ground: var(--p-surface-950);
+  --console-ground: var(--p-surface-950);
+  --console-panel: var(--p-surface-900);
+  --console-border: var(--p-surface-800);
+  --console-muted: var(--p-surface-400);
+  --console-stripe: var(--p-surface-800);
+}
 html.app-dark .console-node-drawer.p-drawer { --node-soft: var(--p-surface-800); }
 @media (max-width: 1100px) {
   .console-content { padding: 28px 24px; }

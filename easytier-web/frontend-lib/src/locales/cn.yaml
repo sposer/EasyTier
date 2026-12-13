@@ -119,6 +119,8 @@ share_qr_copy_failed: 复制链接失败，请手动选中复制。
 share_qr_use_offline: 改用离线二维码
 share_qr_use_server: 切回服务端票据
 share_qr_too_large: 当前配置内容过大，超出离线二维码容量。请改用下载 TOML 文件或服务端分享。
+share_qr_enlarge: 放大二维码
+share_qr_zoom_title: 扫码放大视图
 magisk_module_configuration: EasyTier 模块配置
 magisk_status_loading: 正在读取状态
 magisk_status_running: 运行中
@@ -614,9 +616,15 @@ web:
     network_secret_placeholder: 留空则自动生成
     create_hint: 可自行填写网络密码，留空则自动生成；创建后可在网络设置中修改或重置
     gateway_mode: 接入点
-    gateway_hint: 成员将通过本控制台的内置接入点自动组网（发现与打洞辅助，默认不中继数据）
+    gateway_hint: 成员将通过本控制台的内置接入点自动组网（发现与打洞辅助，不中继数据）
+    gateway_hint_relay: 成员将通过本控制台的内置接入点自动组网（提供发现、打洞辅助与数据中继兜底）
+    gateway_checking: 正在检测控制台接入点…
+    gateway_load_failed: 无法确认控制台接入点状态。可重试以使用内置接入点，或手动指定初始节点
     advanced_mode: 高级：手动指定初始节点
     use_gateway: 返回：使用控制台接入点
+    standalone_mode: 独立模式（不配置初始节点）
+    initial_nodes_required_warning: 未填写初始节点且未使用控制台接入点时，成员设备无法自动发现和互联。请至少添加一个初始节点、使用控制台接入点，或显式开启独立模式
+    standalone_mode_warning: 当前处于独立模式：成员设备未配置初始节点，无法自动发现和互联，仅在手动直连或由其他节点主动连入时使用
 
   network_detail:
     tab_members: 成员设备
@@ -628,6 +636,7 @@ web:
     add_temporary_member: 添加为临时节点
     add_temporary_hint: 临时节点使用专属凭证接入，不会收到网络密钥；凭证到期或被吊销后自动断开
     add_temporary_needs_secure: 需要先在网络设置中开启安全模式才能添加临时节点
+    selected_devices_count: 已选 {count} 台
     expires_at: 到期
     locate_credential: 查看凭证
     no_candidate_devices: 暂无可添加的设备
@@ -648,7 +657,6 @@ web:
     gateway_followed: 初始节点仅保留控制台接入点，成员配置将跟随接入点地址自动更新
     advanced_config: 高级配置
     has_override: 该成员已配置高级覆盖
-    identity_ignored: 网络名称与密码由网络设置统一管理，本次修改将被忽略
     reset_default: 恢复默认
     config_reset: 已恢复默认编译配置
     proxy_cidr_hint: 该成员路由进虚拟网的真实网段；点击下方检测到的网段即可添加

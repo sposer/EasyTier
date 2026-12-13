@@ -24,10 +24,11 @@ const props = defineProps<{
   actionLabel?: string
   configInvalid?: boolean
   hostname?: string
-  /// Hide the secure-mode switch and the temporary-credential entry; for
-  /// callers where secure mode is a network-level property managed
-  /// elsewhere.
-  hideSecureMode?: boolean
+  /// Render only member-overridable advanced fields (omitting network
+  /// identity, virtual IP, initial nodes, hostname, ACL, and the standalone
+  /// submit button owned by central network / member basic settings) and
+  /// expand advanced settings by default.
+  memberOnly?: boolean
   /// Central members save their clients through the configuration owner.
   editVpnPortalClients?: boolean
 }>()
@@ -288,7 +289,7 @@ function removeVpnPortalClient(index: number) {
     <div class="flex flex-col h-full">
       <div class="flex flex-col">
         <div class="w-full self-center ">
-          <Panel :header="t('basic_settings')">
+          <Panel v-if="!memberOnly" :header="t('basic_settings')">
             <div class="flex flex-col gap-y-2">
               <div class="flex flex-row gap-x-9 flex-wrap">
                 <div class="flex flex-col gap-2 basis-5/12 grow">
@@ -317,7 +318,7 @@ function removeVpnPortalClient(index: number) {
                 <div class="flex flex-col gap-2 basis-5/12 grow">
                   <label for="network_name">{{ t('network_name') }}</label>
                   <InputText id="network_name" v-model="curNetwork.network_name" aria-describedby="network_name-help" />
-                  <div v-if="!hideSecureMode && identityMode === 'secret'" class="flex items-center gap-2">
+                  <div v-if="identityMode === 'secret'" class="flex items-center gap-2">
                     <InputSwitch inputId="secure_mode" v-model="secureModeEnabled" />
                     <label for="secure_mode" class="cursor-pointer">{{ t('secure_mode') }}</label>
                     <span class="pi pi-question-circle text-sm" v-tooltip.top="t('secure_mode_hint')"></span>
@@ -327,12 +328,10 @@ function removeVpnPortalClient(index: number) {
                   <label for="network_secret">{{ t('network_secret') }}</label>
                   <Password id="network_secret" v-model="curNetwork.network_secret"
                     aria-describedby="network_secret-help" toggleMask :feedback="false" fluid />
-                  <template v-if="!hideSecureMode">
-                    <button type="button" class="self-start text-sm underline cursor-pointer bg-transparent border-none p-0"
-                      @click="useCredentialMode">
-                      {{ t('use_credential') }} <i class="pi pi-angle-right"></i>
-                    </button>
-                  </template>
+                  <button type="button" class="self-start text-sm underline cursor-pointer bg-transparent border-none p-0"
+                    @click="useCredentialMode">
+                    {{ t('use_credential') }} <i class="pi pi-angle-right"></i>
+                  </button>
                 </div>
                 <div v-else class="flex flex-col gap-2 basis-5/12 grow">
                   <label for="credential_secret">{{ t('credential_secret') }}</label>
@@ -340,13 +339,11 @@ function removeVpnPortalClient(index: number) {
                     aria-describedby="credential_secret-help" toggleMask :feedback="false" fluid
                     :class="{ 'p-invalid': credentialInvalid }" />
                   <small id="credential_secret-help" class="text-xs">{{ t('credential_secret_hint') }}</small>
-                  <template v-if="!hideSecureMode">
-                    <div class="text-xs">{{ t('credential_mode_hint') }}</div>
-                    <button type="button" class="self-start text-sm underline cursor-pointer bg-transparent border-none p-0"
-                      @click="useSecretMode">
-                      <i class="pi pi-angle-left"></i> {{ t('use_network_secret') }}
-                    </button>
-                  </template>
+                  <div class="text-xs">{{ t('credential_mode_hint') }}</div>
+                  <button type="button" class="self-start text-sm underline cursor-pointer bg-transparent border-none p-0"
+                    @click="useSecretMode">
+                    <i class="pi pi-angle-left"></i> {{ t('use_network_secret') }}
+                  </button>
                 </div>
               </div>
 
@@ -366,9 +363,9 @@ function removeVpnPortalClient(index: number) {
             </div>
           </Panel>
 
-          <Divider />
+          <Divider v-if="!memberOnly" />
 
-          <Panel :header="t('advanced_settings')" toggleable collapsed>
+          <Panel :header="t('advanced_settings')" toggleable :collapsed="!memberOnly">
             <div class="flex flex-col gap-y-2">
 
               <div class="flex flex-row gap-x-9 flex-wrap">
@@ -387,7 +384,7 @@ function removeVpnPortalClient(index: number) {
                 </div>
               </div>
 
-              <div class="flex flex-row gap-x-9 flex-wrap">
+              <div v-if="!memberOnly" class="flex flex-row gap-x-9 flex-wrap">
                 <div class="flex flex-col gap-2 basis-5/12 grow">
                   <label for="hostname">{{ t('hostname') }}</label>
                   <InputText id="hostname" v-model="curNetwork.hostname" aria-describedby="hostname-help" :format="true"
@@ -664,22 +661,24 @@ function removeVpnPortalClient(index: number) {
             </div>
           </Panel>
 
-          <Divider />
+          <template v-if="!memberOnly">
+            <Divider />
 
-          <Panel :header="t('acl.title')" toggleable collapsed>
-            <div v-if="curNetwork.acl" class="flex flex-col gap-y-2">
-              <AclManager v-model="curNetwork.acl" />
-            </div>
-            <div v-else class="flex justify-center p-4">
-              <Button :label="t('acl.enabled')"
-                @click="curNetwork.acl = { acl_v1: { chains: [], group: { declares: [], members: [] } } }" />
-            </div>
-          </Panel>
+            <Panel :header="t('acl.title')" toggleable collapsed>
+              <div v-if="curNetwork.acl" class="flex flex-col gap-y-2">
+                <AclManager v-model="curNetwork.acl" />
+              </div>
+              <div v-else class="flex justify-center p-4">
+                <Button :label="t('acl.enabled')"
+                  @click="curNetwork.acl = { acl_v1: { chains: [], group: { declares: [], members: [] } } }" />
+              </div>
+            </Panel>
 
-          <div class="flex pt-6 justify-center">
-            <Button :label="actionLabel || t('run_network')" icon="pi pi-arrow-right" icon-pos="right" :disabled="configInvalid || credentialInvalid"
-              @click="$emit('runNetwork', curNetwork)" />
-          </div>
+            <div class="flex pt-6 justify-center">
+              <Button :label="actionLabel || t('run_network')" icon="pi pi-arrow-right" icon-pos="right" :disabled="configInvalid || credentialInvalid"
+                @click="$emit('runNetwork', curNetwork)" />
+            </div>
+          </template>
         </div>
       </div>
     </div>

@@ -119,6 +119,8 @@ share_qr_copy_failed: Could not copy link. Select and copy manually.
 share_qr_use_offline: Use offline QR instead
 share_qr_use_server: Switch back to server ticket
 share_qr_too_large: Configuration is too large for an offline QR code. Download the TOML file or use a server share instead.
+share_qr_enlarge: Enlarge QR
+share_qr_zoom_title: Scan QR Code
 magisk_module_configuration: EasyTier Module Configuration
 magisk_status_loading: Loading status
 magisk_status_running: Running
@@ -614,9 +616,15 @@ web:
     network_secret_placeholder: Leave empty to generate automatically
     create_hint: Enter your own network secret or leave it empty to generate one. It can be changed or reset later in network settings
     gateway_mode: Gateway
-    gateway_hint: Members are meshed automatically through this console's built-in gateway (discovery and hole-punch assistance, no data relay by default)
+    gateway_hint: Members are meshed automatically through this console's built-in gateway (discovery and hole-punch assistance, no data relay)
+    gateway_hint_relay: Members are meshed automatically through this console's built-in gateway (discovery, hole-punch assistance, and data relay fallback)
+    gateway_checking: Checking console gateway availability…
+    gateway_load_failed: Could not confirm console gateway availability. Retry to use the built-in gateway, or configure initial nodes manually
     advanced_mode: "Advanced: specify initial nodes manually"
     use_gateway: "Back: use the console gateway"
+    standalone_mode: Standalone mode (no initial nodes)
+    initial_nodes_required_warning: Without initial nodes or the console gateway, member devices cannot automatically discover or interconnect. Add at least one initial node, use the console gateway, or explicitly enable Standalone mode
+    standalone_mode_warning: Standalone mode is enabled. Member devices start without initial nodes and cannot automatically interconnect unless another node connects manually
 
   network_detail:
     tab_members: Members
@@ -628,6 +636,7 @@ web:
     add_temporary_member: Add as temporary node
     add_temporary_hint: Temporary nodes join with a dedicated credential and never receive the network secret; they disconnect when it expires or is revoked
     add_temporary_needs_secure: Enable secure mode in the network settings before adding temporary nodes
+    selected_devices_count: "{count} selected"
     expires_at: expires
     locate_credential: Show credential
     no_candidate_devices: No devices available to add
@@ -648,7 +657,6 @@ web:
     gateway_followed: The initial-node list keeps only the console gateway; member configs follow the gateway URL automatically
     advanced_config: Advanced Config
     has_override: This member has an advanced override
-    identity_ignored: Network name and secret are owned by the network settings; those edits are ignored
     reset_default: Reset to Default
     config_reset: Member reset to default compilation
     proxy_cidr_hint: Real subnets this member routes into the mesh; click a detected subnet below to add it

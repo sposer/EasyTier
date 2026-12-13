@@ -1,12 +1,19 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { Button, Column, DataTable, Dialog, InputSwitch, InputText, Message, Skeleton, Tag, useToast } from 'primevue';
 import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
-import { NetworkTypes, UrlListInput } from 'easytier-frontend-lib';
-import ApiClient, { type CentralNetworkSettings, type CentralNetworkSummary, type GatewayInfo } from '../modules/api';
+import ApiClient, { type CentralNetworkSettings, type CentralNetworkSummary } from '../modules/api';
 import { useLiveStore } from '../modules/live-store';
+import {
+    type NetworkConnectionDraft,
+    createConnectionDraft,
+    normalizeInitialNodes,
+    resolveNetworkConnection,
+    useGatewayInfo,
+} from '../modules/network-connection';
 import { normalizeVirtualSubnet } from '../modules/virtual-subnet';
+import NetworkConnectionFields from './NetworkConnectionFields.vue';
 
 const { t } = useI18n()
 const route = useRoute();
@@ -21,8 +28,7 @@ const props = defineProps({
 const api = props.api;
 
 const networks = computed<CentralNetworkSummary[] | undefined>(() => liveStore?.networks.value);
-const gatewayInfo = ref<GatewayInfo | undefined>(undefined);
-const advancedMode = ref(false);
+const { gatewayInfo, gatewayState, gatewayEnabled, loadGatewayInfo } = useGatewayInfo(api);
 const search = ref('');
 const loadError = computed(() => liveStore?.networksError.value ?? false);
 const refreshing = computed(() => liveStore?.refreshing.value ?? false);
@@ -32,10 +38,6 @@ const filteredNetworks = computed(() => {
         `${network.display_name} ${network.network_name}`.toLocaleLowerCase().includes(query)
     ).sort((a, b) => a.display_name.localeCompare(b.display_name));
 });
-
-const gatewayEnabled = computed(() => gatewayInfo.value?.enabled === true);
-
-const protos = NetworkTypes.PEER_PROTOCOLS;
 
 const networkingMethodLabels: { [method: string]: () => string } = {
     PublicServer: () => t('public_server'),
@@ -50,28 +52,46 @@ const networkingMethodLabel = (method: string) => {
 
 const createVisible = ref(false);
 const creating = ref(false);
+const secureModeTouched = ref(false);
 const createForm = ref({
     display_name: '',
     network_secret: '',
     virtual_cidr: '',
     secure_mode: false,
 });
-// Initial nodes in advanced mode, same model as the GUI config form.
-const initialNodes = ref<string[]>([]);
+const connectionDraft = ref<NetworkConnectionDraft>(createConnectionDraft());
+
+const resolvedConnection = computed(() =>
+    resolveNetworkConnection(connectionDraft.value, gatewayInfo.value, gatewayState.value),
+);
+const canCreate = computed(() => resolvedConnection.value !== undefined);
 
 const loadNetworks = async () => {
     await liveStore?.refreshNetworks(true);
 };
 
-onMounted(async () => {
-    try {
-        gatewayInfo.value = await api?.get_gateway_info();
-    } catch (e) {
-        gatewayInfo.value = { enabled: false, relay_data: false };
+onMounted(() => {
+    void loadGatewayInfo();
+});
+
+watch(gatewayState, (state) => {
+    if (!createVisible.value || state !== 'ready') {
+        return;
+    }
+    const untouchedManual =
+        !connectionDraft.value.useGateway
+        && !connectionDraft.value.allowStandalone
+        && normalizeInitialNodes(connectionDraft.value.initialNodes).length === 0;
+    if (untouchedManual) {
+        connectionDraft.value = createConnectionDraft(gatewayInfo.value, state);
+        if (!secureModeTouched.value) {
+            createForm.value.secure_mode = gatewayEnabled.value;
+        }
     }
 });
 
 const openCreate = () => {
+    secureModeTouched.value = false;
     createForm.value = {
         display_name: '',
         network_secret: '',
@@ -81,38 +101,34 @@ const openCreate = () => {
         // for gateway networks only.
         secure_mode: gatewayEnabled.value,
     };
-    advancedMode.value = !gatewayEnabled.value;
-    initialNodes.value =
-        gatewayEnabled.value && gatewayInfo.value?.peer_url ? [gatewayInfo.value.peer_url] : [];
+    connectionDraft.value = createConnectionDraft(gatewayInfo.value, gatewayState.value);
     createVisible.value = true;
+    if (gatewayState.value === 'idle' || gatewayState.value === 'error') {
+        void loadGatewayInfo();
+    }
+};
+
+const onConnectionModeChange = (useGateway: boolean) => {
+    // Secure mode follows the networking method's default; users can flip
+    // it again afterwards.
+    createForm.value.secure_mode = useGateway;
 };
 
 const createNetwork = async () => {
+    const connection = resolvedConnection.value;
+    if (!connection) {
+        return;
+    }
     creating.value = true;
     try {
         const virtual_cidr = normalizeVirtualSubnet(createForm.value.virtual_cidr) || null;
-        let settings: CentralNetworkSettings;
-        if (!advancedMode.value && gatewayEnabled.value) {
-            settings = {
-                display_name: createForm.value.display_name,
-                network_name: null,
-                networking_method: 'Gateway',
-                public_server_url: null,
-                peer_urls: [],
-                virtual_cidr,
-                secure_mode: createForm.value.secure_mode,
-            };
-        } else {
-            settings = {
-                display_name: createForm.value.display_name,
-                network_name: null,
-                networking_method: initialNodes.value.length > 0 ? 'Manual' : 'Standalone',
-                public_server_url: null,
-                peer_urls: initialNodes.value,
-                virtual_cidr,
-                secure_mode: createForm.value.secure_mode,
-            };
-        }
+        const settings: CentralNetworkSettings = {
+            display_name: createForm.value.display_name,
+            network_name: null,
+            ...connection,
+            virtual_cidr,
+            secure_mode: createForm.value.secure_mode,
+        };
         // An empty secret lets the server generate one.
         const detail = await api?.create_network(settings, createForm.value.network_secret.trim() || undefined);
         createVisible.value = false;
@@ -125,18 +141,6 @@ const createNetwork = async () => {
     } finally {
         creating.value = false;
     }
-};
-
-const toggleAdvancedMode = () => {
-    advancedMode.value = !advancedMode.value;
-    // Seed the gateway URL only when the list has not been edited, so
-    // toggling back and forth does not drop user input.
-    if (advancedMode.value && initialNodes.value.length === 0 && gatewayInfo.value?.peer_url) {
-        initialNodes.value = [gatewayInfo.value.peer_url];
-    }
-    // Secure mode follows the networking method's default; users can flip
-    // it again afterwards.
-    createForm.value.secure_mode = !advancedMode.value;
 };
 
 const openNetwork = (network: CentralNetworkSummary) => {
@@ -177,15 +181,8 @@ const openNetwork = (network: CentralNetworkSummary) => {
             </template>
         </section>
 
-        <Dialog v-model:visible="createVisible" modal class="console-dialog" :header="t('web.network_list.create')" :style="{ width: '32rem' }">
+        <Dialog v-model:visible="createVisible" modal class="console-dialog" :header="t('web.network_list.create')" :style="{ width: 'min(34rem, 96vw)' }">
             <div class="flex flex-col gap-3">
-                <div v-if="gatewayEnabled && !advancedMode" class="flex items-start gap-2 p-3 surface-100 rounded-md">
-                    <i class="pi pi-check-circle text-green-500 mt-0.5"></i>
-                    <div class="text-sm">
-                        {{ t('web.network_list.gateway_hint') }}
-                        <span v-if="gatewayInfo?.peer_url" class="block font-mono text-xs mt-1">{{ gatewayInfo.peer_url }}</span>
-                    </div>
-                </div>
                 <div class="flex flex-col gap-1">
                     <label for="network-display-name">{{ t('web.network_list.display_name') }}</label>
                     <InputText id="network-display-name" v-model="createForm.display_name" />
@@ -205,31 +202,23 @@ const openNetwork = (network: CentralNetworkSummary) => {
                         :placeholder="t('web.network_list.virtual_cidr_placeholder')" />
                 </div>
                 <div class="flex items-center gap-2">
-                    <InputSwitch inputId="create-secure-mode" v-model="createForm.secure_mode" />
+                    <InputSwitch inputId="create-secure-mode" v-model="createForm.secure_mode" @update:model-value="secureModeTouched = true" />
                     <label for="create-secure-mode" class="text-sm">{{ t('web.network_list.secure_mode') }}</label>
                     <span class="pi pi-question-circle text-sm" v-tooltip.top="t('web.network_list.secure_mode_hint')"></span>
                 </div>
-                <template v-if="advancedMode || !gatewayEnabled">
-                    <div class="flex items-center">
-                        <label for="initial-nodes">{{ t('initial_nodes') }}</label>
-                        <span class="pi pi-question-circle ml-2 self-center" v-tooltip="t('initial_nodes_help')"></span>
-                    </div>
-                    <div class="items-center flex flex-col p-fluid gap-y-2">
-                        <UrlListInput id="initial-nodes" v-model="initialNodes" :protos="protos"
-                            defaultUrl="tcp://:11010" :add-label="t('add_initial_node')"
-                            :placeholder="t('initial_node_placeholder')" />
-                    </div>
-                </template>
-                <div v-if="gatewayEnabled" class="text-sm">
-                    <button type="button" class="text-primary text-left" @click="toggleAdvancedMode">
-                        {{ advancedMode ? t('web.network_list.use_gateway') : t('web.network_list.advanced_mode') }}
-                    </button>
-                </div>
+                <NetworkConnectionFields
+                    v-model="connectionDraft"
+                    :gateway-state="gatewayState"
+                    :gateway-info="gatewayInfo"
+                    input-id="initial-nodes"
+                    @retry-gateway="loadGatewayInfo()"
+                    @mode-change="onConnectionModeChange"
+                />
                 <div class="text-sm text-500">{{ t('web.network_list.create_hint') }}</div>
             </div>
             <template #footer>
                 <Button :label="t('web.common.cancel')" icon="pi pi-times" text severity="secondary" @click="createVisible = false" />
-                <Button :label="t('web.common.confirm')" icon="pi pi-check" :loading="creating" @click="createNetwork" />
+                <Button :label="t('web.common.confirm')" icon="pi pi-check" :loading="creating" :disabled="!canCreate" @click="createNetwork" />
             </template>
         </Dialog>
     </div>

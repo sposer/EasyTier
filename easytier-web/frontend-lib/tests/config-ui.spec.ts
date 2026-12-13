@@ -69,9 +69,14 @@ const PanelStub = defineComponent({
   name: 'Panel',
   props: {
     header: String,
+    collapsed: Boolean,
   },
   setup(props, { slots }) {
-    return () => h('section', { 'data-stub': 'panel', 'data-header': props.header }, slots.default?.())
+    return () => h('section', {
+      'data-stub': 'panel',
+      'data-header': props.header,
+      'data-collapsed': String(props.collapsed),
+    }, slots.default?.())
   },
 })
 
@@ -357,12 +362,13 @@ function makeConfig(): NetworkConfig {
   }
 }
 
-function mountConfig(config: NetworkConfig = makeConfig()) {
+function mountConfig(config: NetworkConfig = makeConfig(), extraProps: Record<string, unknown> = {}) {
   const curNetwork = reactive(config) as NetworkConfig
   const wrapper = mount(Config, {
     props: {
       curNetwork,
       hostname: 'host-from-prop',
+      ...extraProps,
     },
     global: {
       directives: {
@@ -670,5 +676,34 @@ describe('Config.vue network config projection', () => {
 
     expect(wrapper.emitted('runNetwork')?.[0]).toEqual([curNetwork])
     expect((wrapper.emitted('runNetwork')?.[0][0] as NetworkConfig).network_name).toBe('mesh-running')
+  })
+
+  it('omits centrally-owned fields and expands advanced settings in memberOnly mode', async () => {
+    const normal = mountConfig()
+    await nextTick()
+    expect(normal.wrapper.find('section[data-header="basic_settings"]').exists()).toBe(true)
+    expect(normal.wrapper.find('section[data-header="advanced_settings"]').attributes('data-collapsed')).toBe('true')
+    expect(normal.wrapper.find('#hostname').exists()).toBe(true)
+    expect(normal.wrapper.find('section[data-header="acl.title"]').exists()).toBe(true)
+    expect(normal.wrapper.find('button[data-label="run_network"]').exists()).toBe(true)
+
+    const member = mountConfig(makeConfig(), { memberOnly: true, editVpnPortalClients: true })
+    await nextTick()
+    expect(member.wrapper.find('section[data-header="basic_settings"]').exists()).toBe(false)
+    expect(member.wrapper.find('#network_name').exists()).toBe(false)
+    expect(member.wrapper.find('#network_secret').exists()).toBe(false)
+    expect(member.wrapper.find('#virtual_ip').exists()).toBe(false)
+    expect(member.wrapper.find('#initial_nodes').exists()).toBe(false)
+    expect(member.wrapper.find('#hostname').exists()).toBe(false)
+    expect(member.wrapper.find('section[data-header="acl.title"]').exists()).toBe(false)
+    expect(member.wrapper.find('button[data-label="run_network"]').exists()).toBe(false)
+
+    const advancedPanel = member.wrapper.find('section[data-header="advanced_settings"]')
+    expect(advancedPanel.exists()).toBe(true)
+    expect(advancedPanel.attributes('data-collapsed')).toBe('false')
+    expect(input(member.wrapper, '#dev_name').value).toBe('tun-test')
+    expect(input(member.wrapper, '#vpn_portal_client_name_0').value).toBe('phone-a')
+    await setInput(member.wrapper, '#dev_name', 'tun-member')
+    expect(member.curNetwork.dev_name).toBe('tun-member')
   })
 })

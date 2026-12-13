@@ -2,6 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { describe, expect, it, vi } from 'vitest'
 import { defineComponent, h, nextTick } from 'vue'
 import RemoteManagement from '../src/components/RemoteManagement.vue'
+import QrCodeBox from '../src/components/QrCodeBox.vue'
 import ShareConfigDialog from '../src/components/ShareConfigDialog.vue'
 import type { MachineEventHandlers, RemoteClient, ShareSummary } from '../src/modules/api'
 import { DEFAULT_NETWORK_CONFIG } from '../src/types/network'
@@ -442,7 +443,13 @@ describe('ShareConfigDialog', () => {
     expect(wrapper.find('code').text()).toBe(
       'easytier://import?share=https%3A%2F%2Fet.heue.top%2Fapi%2Fv1%2Fshares%2Fshare-abc123',
     )
-    expect(wrapper.find('img').attributes('src')).toContain('data:image/svg+xml')
+    const qrSrc = wrapper.find('img').attributes('src') ?? ''
+    expect(qrSrc).toContain('data:image/svg+xml;charset=utf-8,')
+    const decodedSvg = decodeURIComponent(qrSrc.slice('data:image/svg+xml;charset=utf-8,'.length))
+    expect(decodedSvg.match(/shape-rendering=/g)).toHaveLength(1)
+    const parsedSvg = new DOMParser().parseFromString(decodedSvg, 'image/svg+xml')
+    expect(parsedSvg.querySelector('parsererror')).toBeNull()
+    expect(parsedSvg.documentElement.tagName.toLowerCase()).toBe('svg')
 
     expect(wrapper.findAll('code')).toHaveLength(1)
     await wrapper.setProps({ linuxInstallScriptUrl: 'https://dl.example/install.sh?a=1&b=2' })
@@ -479,6 +486,61 @@ describe('ShareConfigDialog', () => {
 
     expect(wrapper.find('code').text().startsWith('easytier://config?toml=')).toBe(true)
     expect(wrapper.find('img').attributes('src')).toContain('data:image/svg+xml')
+    expect(wrapper.getComponent(QrCodeBox).props('errorCorrectionLevel')).toBe('M')
+    expect(wrapper.getComponent(QrCodeBox).props('size')).toBe(256)
+    wrapper.unmount()
+  })
+
+  it('uses denser-friendly QR sizing/ECL for long offline configs and opens an enlarged view', async () => {
+    const longToml = [
+      'hostname = "branch-gateway"',
+      'dhcp = true',
+      '[network_identity]',
+      'network_name = "corp-mesh-primary"',
+      'network_secret = "very-long-shared-network-secret-0123456789"',
+      '[[peer]]',
+      'uri = "tcp://gateway-a.example.com:11010"',
+      '[[peer]]',
+      'uri = "tcp://gateway-b.example.com:11010"',
+      '[[peer]]',
+      'uri = "quic://gateway-c.example.com:11012"',
+    ].join('\n')
+
+    const wrapper = mount(ShareConfigDialog, {
+      props: {
+        visible: false,
+        tomlConfig: longToml,
+        name: 'branch-gateway',
+      },
+    })
+
+    await wrapper.setProps({ visible: true })
+    await flushPromises()
+    await nextTick()
+
+    const uri = wrapper.find('code').text()
+    expect(uri.startsWith('easytier://config?toml=')).toBe(true)
+    expect(uri.length).toBeGreaterThan(260)
+
+    const primaryQr = wrapper.getComponent(QrCodeBox)
+    expect(primaryQr.props('errorCorrectionLevel')).toBe('L')
+    expect(primaryQr.props('size')).toBeGreaterThanOrEqual(296)
+    expect(wrapper.find('[data-header="share_qr_zoom_title"]').exists()).toBe(false)
+
+    await wrapper.get('button[data-label="share_qr_enlarge"]').trigger('click')
+    await flushPromises()
+    await nextTick()
+
+    const zoomDialog = wrapper.find('[data-header="share_qr_zoom_title"]')
+    expect(zoomDialog.exists()).toBe(true)
+    const qrBoxes = wrapper.findAllComponents(QrCodeBox)
+    expect(qrBoxes).toHaveLength(2)
+    expect(qrBoxes[1].props('size')).toBe(440)
+    expect(qrBoxes[1].props('errorCorrectionLevel')).toBe('L')
+
+    await wrapper.setProps({ visible: false })
+    await flushPromises()
+    expect(wrapper.find('[data-header="share_qr_zoom_title"]').exists()).toBe(false)
     wrapper.unmount()
   })
 })

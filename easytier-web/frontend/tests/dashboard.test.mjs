@@ -4,6 +4,7 @@ import { spawn } from 'node:child_process';
 import { mkdir } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
+import { networkDashboardTests } from './dashboard/networks.mjs';
 
 const base = process.env.WEB_TEST_URL || 'http://127.0.0.1:5198';
 const screenshotDir = process.env.WEB_SCREENSHOT_DIR;
@@ -46,7 +47,7 @@ function fixture() {
         online_member_count: 1, member_count: 2, network_secret: 'test-secret', peer_urls: i === 0 ? [] : ['tcp://192.0.2.1:11010'],
     }));
     const members = [{ member_id: id(101), device_id: id(1), hostname: 'Amsterdam gateway', hostname_override: null, virtual_ipv4: '10.126.126.1', online: true, running: true, version: '2.4.5', error_msg: null, runtime_virtual_ipv4: '10.126.126.1' }];
-    return { machines, networks, members, memberConfig: {}, aclPolicy: { default_action: 'allow', rules: [] }, credentials: [], temporaryPeers: [], nodeRoutes: [], nodePeers: [], nodeAclStats: [], loggerConfig: { level: 'INFO' }, shares: [], writes: [], requests: [], failures: new Set(), gatewayDelay: 0, gatewayEnabled: true, configServerHost: null };
+    return { machines, networks, members, memberConfig: {}, aclPolicy: { default_action: 'allow', rules: [] }, credentials: [], temporaryPeers: [], nodeRoutes: [], nodePeers: [], nodeAclStats: [], loggerConfig: { level: 'INFO' }, shares: [], writes: [], requests: [], failures: new Set(), gatewayDelay: 0, gatewayEnabled: true, gatewayRelayData: true, configServerHost: null };
 }
 
 async function open(t, route = '/h', options = {}, configure = () => {}) {
@@ -123,7 +124,7 @@ async function open(t, route = '/h', options = {}, configure = () => {}) {
         else if (path === '/machines') result = { machines: state.machines };
         else if (path === '/networks/gateway-info') {
             await delay(state.gatewayDelay);
-            result = { enabled: state.gatewayEnabled, peer_url: 'tcp://192.0.2.1:11010', relay_data: true };
+            result = { enabled: state.gatewayEnabled, peer_url: 'tcp://192.0.2.1:11010', relay_data: state.gatewayRelayData };
         } else if (path === '/networks') {
             if (method === 'POST') {
                 result = { ...payload.settings, network_id: `created-${state.networks.length}`, network_secret: payload.network_secret ?? 'new-secret', member_count: 0, online_member_count: 0 };
@@ -316,7 +317,13 @@ test('network creation retains gateway and advanced standalone modes', async t =
     await page.getByRole('dialog').getByRole('button', { name: /Advanced/ }).click();
     await page.getByRole('dialog').locator('.p-button-danger:visible').click();
     await page.locator('#network-display-name').fill('Isolated lab');
-    await page.getByRole('dialog').getByRole('button', { name: 'Confirm', exact: true }).click();
+    const confirmButton = page.getByRole('dialog').getByRole('button', { name: 'Confirm', exact: true });
+    assert.equal(await confirmButton.isDisabled(), true, 'empty initial nodes must block submit until Standalone is explicitly enabled');
+    await page.getByRole('dialog').locator('.p-message-warn').waitFor();
+    await page.locator('#initial-nodes-standalone').check();
+    await page.getByRole('dialog').locator('.p-message-warn').waitFor();
+    assert.equal(await confirmButton.isDisabled(), false);
+    await confirmButton.click();
     await page.waitForURL('**/networks/created-*');
     assert.equal(state.writes.filter(w => w.path === '/networks').at(-1).payload.settings.networking_method, 'Standalone');
 });
@@ -430,6 +437,9 @@ for (const [input, expected] of [
             await subnet.fill(input);
             await subnet.press('Tab');
             assert.equal(await subnet.inputValue(), expected ?? '');
+            if (!gatewayEnabled) {
+                await page.locator('#initial-nodes-standalone').check();
+            }
             await page.getByRole('dialog').getByRole('button', { name: 'Confirm', exact: true }).click();
             await page.waitForURL('**/networks/created-*');
             const settings = state.writes.find(write => write.path === '/networks').payload.settings;
@@ -559,7 +569,7 @@ test('a late member configuration response cannot overwrite the next member', as
         if (route.request().method() !== 'GET') return route.fallback();
         const first = route.request().url().endsWith(firstPath);
         if (first) await firstResponse;
-        await route.fulfill({ json: { hostname: first ? 'configuration-a' : 'configuration-b' } });
+        await route.fulfill({ json: { dev_name: first ? 'tun-a' : 'tun-b' } });
     });
     const firstRequested = page.waitForRequest(request => request.url().endsWith(firstPath));
     await page.getByRole('row').filter({ hasText: 'Amsterdam gateway' }).getByRole('button', { name: 'Edit Member' }).click();
@@ -568,19 +578,22 @@ test('a late member configuration response cannot overwrite the next member', as
     await page.getByRole('dialog').waitFor({ state: 'detached' });
     await page.getByRole('row').filter({ hasText: 'Build server' }).getByRole('button', { name: 'Edit Member' }).click();
     await page.getByRole('dialog').getByRole('tab', { name: 'Advanced Config' }).click();
-    await page.getByRole('dialog').getByRole('button', { name: 'Advanced Settings', exact: true }).click();
-    await page.locator('#hostname').waitFor();
-    assert.equal(await page.locator('#hostname').inputValue(), 'configuration-b');
+    await page.locator('#dev_name').waitFor();
+    assert.equal(await page.locator('#network_name').count(), 0);
+    assert.equal(await page.locator('#virtual_ip').count(), 0);
+    assert.equal(await page.locator('#initial_nodes').count(), 0);
+    assert.equal(await page.locator('#hostname').count(), 0);
+    assert.equal(await page.locator('#dev_name').inputValue(), 'tun-b');
     const lateResponse = page.waitForResponse(response => response.url().endsWith(firstPath));
     releaseFirst();
     await (await lateResponse).finished();
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-    assert.equal(await page.locator('#hostname').inputValue(), 'configuration-b');
+    assert.equal(await page.locator('#dev_name').inputValue(), 'tun-b');
     await page.getByRole('dialog').getByRole('button', { name: 'Save', exact: true }).click();
     await page.getByRole('dialog').waitFor({ state: 'detached' });
     const saved = state.writes.find(write => write.method === 'PUT' && write.path.endsWith('/config'));
     assert.equal(saved.path, `/networks/network-0/members/${id(2)}/config`);
-    assert.equal(saved.payload.config.hostname, 'configuration-b');
+    assert.equal(saved.payload.config.dev_name, 'tun-b');
 });
 
 test('settings wait for gateway discovery before exposing the save action', async t => {
@@ -642,7 +655,6 @@ test('central member WireGuard clients stay editable through the member configur
     const edit = async () => {
         await page.getByRole('button', { name: 'Edit Member' }).click();
         await page.getByRole('dialog').getByRole('tab', { name: 'Advanced Config' }).click();
-        await page.getByRole('dialog').getByRole('button', { name: 'Advanced Settings', exact: true }).click();
         await page.locator('#vpn_portal_client_name_0').waitFor();
     };
     await edit();
@@ -1161,7 +1173,14 @@ test('node config export opens ShareConfigDialog to create and revoke a share ti
     await exportDialog.getByRole('button', { name: 'Share QR', exact: true }).click();
     const shareDialog = page.getByRole('dialog').filter({ hasText: 'Share Configuration QR' });
     await shareDialog.waitFor();
-    await shareDialog.locator('img[src^="data:image/svg+xml"]').waitFor();
+    const qrImg = shareDialog.locator('img[src^="data:image/svg+xml"]');
+    await qrImg.waitFor();
+    const decoded = await qrImg.evaluate(async (img) => {
+        await img.decode();
+        return { complete: img.complete, naturalWidth: img.naturalWidth, naturalHeight: img.naturalHeight };
+    });
+    assert.equal(decoded.complete, true);
+    assert.ok(decoded.naturalWidth > 0 && decoded.naturalHeight > 0, `expected decoded QR image, got ${JSON.stringify(decoded)}`);
     assert.equal(state.writes.some(w => w.method === 'POST' && w.path === '/shares'), true);
     await shareDialog.getByRole('button', { name: 'Revoke Share', exact: true }).click();
     await shareDialog.getByText('This share code has been revoked and can no longer be redeemed.', { exact: true }).waitFor();
@@ -1236,3 +1255,5 @@ test('network detail coalesces SSE invalidation arriving during an in-flight loa
     await page.locator('.preview-name', { hasText: 'Coalesced Hostname' }).waitFor();
     assert.ok(memberCalls >= 2, `expected coalesced reload after in-flight request, got ${memberCalls}`);
 });
+
+networkDashboardTests(open, id);

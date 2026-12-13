@@ -4,11 +4,19 @@ import { v4 as uuidv4 } from 'uuid';
 import { Button, Column, ConfirmDialog, DataTable, Dialog, Drawer, InputSwitch, InputText, Message, ProgressSpinner, ScrollPanel, Select, SelectButton, Skeleton, Tab, TabList, TabPanel, TabPanels, Tabs, Tag, useConfirm, useToast } from 'primevue';
 import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
-import { Config, JoinConfig, NetworkTypes, ShareConfigDialog, UrlListInput, Utils, type Api } from 'easytier-frontend-lib';
+import { Config, JoinConfig, NetworkTypes, ShareConfigDialog, type Api } from 'easytier-frontend-lib';
 import { resolveLinuxInstallScriptUrl } from '../modules/downloads';
 import AclPolicyTab from './AclPolicyTab.vue';
-import ApiClient, { type CentralNetworkDetail, type CentralNetworkMember, type NetworkCredential, type NodeAclRuleStat, type NodePeerInfo, type NodeRouteInfo, type TemporaryPeer } from '../modules/api';
+import AddNetworkMembersDialog from './AddNetworkMembersDialog.vue';
+import NetworkConnectionFields from './NetworkConnectionFields.vue';
+import ApiClient, { type CentralNetworkDetail, type CentralNetworkMember, type CentralNetworkSettings, type NetworkCredential, type NodeAclRuleStat, type NodePeerInfo, type NodeRouteInfo, type TemporaryPeer } from '../modules/api';
 import { useLiveStore } from '../modules/live-store';
+import {
+    type NetworkConnectionDraft,
+    createConnectionDraft,
+    resolveNetworkConnection,
+    useGatewayInfo,
+} from '../modules/network-connection';
 import { normalizeVirtualSubnet } from '../modules/virtual-subnet';
 
 const { t } = useI18n()
@@ -35,10 +43,12 @@ const temporaryPeers = ref<TemporaryPeer[]>([]);
 const loadError = ref<string | undefined>(undefined);
 
 const activeTab = ref('members');
+const { gatewayInfo, gatewayState, loadGatewayInfo } = useGatewayInfo(api);
 let loadAllPromise: Promise<void> | undefined;
 let loadAllPending = false;
 let detailUnmounted = false;
 
+// decision: fetch network detail and members in parallel and commit both only when the complete snapshot succeeds; not commit get_network before list_network_members because partial writes leave network/members out of sync and flash spinners or stale errors.
 const loadAll = (): Promise<void> => {
     if (detailUnmounted) return Promise.resolve();
     if (loadAllPromise) {
@@ -50,22 +60,21 @@ const loadAll = (): Promise<void> => {
             do {
                 loadAllPending = false;
                 try {
-                    network.value = await api?.get_network(networkId.value);
+                    const [nextNetwork, nextMembersView] = await Promise.all([
+                        api?.get_network(networkId.value),
+                        api?.list_network_members(networkId.value),
+                    ]);
+                    if (detailUnmounted) return;
+                    network.value = nextNetwork;
+                    members.value = nextMembersView?.members;
+                    temporaryPeers.value = nextMembersView?.temporary_peers ?? [];
                     loadError.value = undefined;
                 } catch (e: any) {
+                    if (detailUnmounted) return;
                     loadError.value = e?.response?.data?.message ?? String(e);
+                    console.error(e);
                     continue;
                 }
-                if (detailUnmounted) return;
-                try {
-                    const view = await api?.list_network_members(networkId.value);
-                    members.value = view?.members;
-                    temporaryPeers.value = view?.temporary_peers ?? [];
-                } catch (e) {
-                    loadError.value = String(e);
-                    console.error(e);
-                }
-                if (detailUnmounted) return;
                 if (network.value?.secure_mode && credentials.value !== undefined) {
                     await loadCredentials();
                 }
@@ -76,17 +85,6 @@ const loadAll = (): Promise<void> => {
     })();
     loadAllPromise = run;
     return run;
-};
-
-const loadGatewayInfo = async () => {
-    if (gatewayInfo.value !== undefined) {
-        return;
-    }
-    try {
-        gatewayInfo.value = await api?.get_gateway_info();
-    } catch (e) {
-        gatewayInfo.value = { enabled: false };
-    }
 };
 
 watch(
@@ -123,56 +121,10 @@ const viewModeLabel = (value: string) => t(value === 'card' ? 'web.console.view_
 watch(viewMode, (mode) => localStorage.setItem('networkMembers.viewMode', mode));
 
 const addMemberVisible = ref(false);
-const adding = ref(false);
-const candidateDevices = ref<Utils.DeviceInfo[]>([]);
-const selectedDevices = ref<Utils.DeviceInfo[]>([]);
-
 const memberDeviceIds = computed(() => new Set((members.value ?? []).map((member) => member.device_id)));
 
-const openAddMember = async () => {
-    try {
-        const machines = await api?.list_machines() ?? [];
-        candidateDevices.value = machines
-            .map((machine: any) => Utils.buildDeviceInfo(machine))
-            .filter((device: Utils.DeviceInfo) => !!device.machine_id && !memberDeviceIds.value.has(device.machine_id));
-    } catch (e) {
-        console.error(e);
-        candidateDevices.value = [];
-    }
-    selectedDevices.value = [];
-    addTemporary.value = false;
-    addTtlHours.value = 7 * 24;
+const openAddMember = () => {
     addMemberVisible.value = true;
-};
-
-const addTemporary = ref(false);
-const addTtlHours = ref(7 * 24);
-const addTtlOptions = [
-    { label: t('web.network_detail.ttl_24h'), value: 24 },
-    { label: t('web.network_detail.ttl_7d'), value: 7 * 24 },
-    { label: t('web.network_detail.ttl_30d'), value: 30 * 24 },
-];
-
-const addMembers = async () => {
-    const deviceIds = selectedDevices.value.map((device) => device.machine_id);
-    if (deviceIds.length === 0) {
-        return;
-    }
-    adding.value = true;
-    try {
-        await api?.add_network_members(
-            networkId.value,
-            deviceIds,
-            addTemporary.value,
-            addTemporary.value ? addTtlHours.value * 3600 : undefined,
-        );
-        addMemberVisible.value = false;
-        await loadAll();
-    } catch (e: any) {
-        toast.add({ severity: 'error', summary: t('web.network_detail.add_member'), detail: e?.response?.data?.message ?? String(e), life: 5000 });
-    } finally {
-        adding.value = false;
-    }
 };
 
 const removeMember = (member: CentralNetworkMember) => {
@@ -329,20 +281,14 @@ const settingsForm = ref({
 });
 // The secret is only sent when it differs from the one the form loaded.
 const settingsSecretBaseline = ref('');
-// Initial nodes in the same model as the GUI config form; an empty list
-// means Standalone.
-const initialNodes = ref<string[]>([]);
+const settingsConnectionDraft = ref<NetworkConnectionDraft>(createConnectionDraft());
 const settingsLoaded = ref(false);
 const savingSettings = ref(false);
 
-const gatewayInfo = ref<{ enabled: boolean; peer_url?: string } | undefined>(undefined);
-
-const protos = NetworkTypes.PEER_PROTOCOLS;
-
-const gatewayFollowed = () =>
-    gatewayInfo.value?.enabled === true
-    && initialNodes.value.length === 1
-    && initialNodes.value[0] === gatewayInfo.value?.peer_url;
+const resolvedSettingsConnection = computed(() =>
+    resolveNetworkConnection(settingsConnectionDraft.value, gatewayInfo.value, gatewayState.value),
+);
+const canSaveSettings = computed(() => resolvedSettingsConnection.value !== undefined);
 
 const loadSettingsForm = () => {
     if (!network.value) {
@@ -357,46 +303,25 @@ const loadSettingsForm = () => {
         regenerate_secret: false,
     };
     settingsSecretBaseline.value = network.value.network_secret;
-    // Present every networking method as an initial-node list: the gateway
-    // URL for gateway networks, the stored peers otherwise.
-    switch (network.value.networking_method) {
-        case 'Gateway':
-            initialNodes.value =
-                gatewayInfo.value?.enabled && gatewayInfo.value?.peer_url
-                    ? [gatewayInfo.value.peer_url]
-                    : [];
-            break;
-        case 'Manual':
-            initialNodes.value = [...(network.value.peer_urls ?? [])];
-            break;
-        case 'PublicServer':
-            initialNodes.value = network.value.public_server_url
-                ? [network.value.public_server_url]
-                : [];
-            break;
-        default:
-            initialNodes.value = [];
-            break;
-    }
+    settingsConnectionDraft.value = createConnectionDraft(
+        gatewayInfo.value,
+        gatewayState.value,
+        network.value,
+    );
     settingsLoaded.value = true;
 };
 
 const saveSettings = async () => {
+    const connection = resolvedSettingsConnection.value;
+    if (!connection) {
+        return;
+    }
     savingSettings.value = true;
     try {
-        // PublicServer retains its discovery mode while it has a single URL.
-        // Keeping exactly the gateway URL as the only initial node preserves
-        // the Gateway mode (the compiled peer list follows the gateway URL);
-        // anything else compiles to Manual peers, or Standalone when empty.
-        const method = network.value?.networking_method === 'PublicServer' && initialNodes.value.length === 1 ? 'PublicServer'
-            : gatewayFollowed() ? 'Gateway'
-            : initialNodes.value.length > 0 ? 'Manual' : 'Standalone';
-        const settings = {
+        const settings: CentralNetworkSettings = {
             display_name: settingsForm.value.display_name,
             network_name: null,
-            networking_method: method,
-            public_server_url: method === 'PublicServer' ? initialNodes.value[0] : null,
-            peer_urls: method === 'Manual' ? initialNodes.value : [],
+            ...connection,
             virtual_cidr: normalizeVirtualSubnet(settingsForm.value.virtual_cidr) || null,
             secure_mode: settingsForm.value.secure_mode,
         };
@@ -408,6 +333,11 @@ const saveSettings = async () => {
         if (updated) {
             settingsForm.value.network_secret = updated.network_secret;
             settingsSecretBaseline.value = updated.network_secret;
+            settingsConnectionDraft.value = createConnectionDraft(
+                gatewayInfo.value,
+                gatewayState.value,
+                updated,
+            );
         }
         await loadAll();
         toast.add({ severity: 'success', summary: t('web.network_detail.settings'), detail: t('web.device_management.config_saved'), life: 2000 });
@@ -425,7 +355,6 @@ const configSaving = ref(false);
 const configLoaded = ref(false);
 const configMember = ref<CentralNetworkMember | null>(null);
 const configForm = ref<NetworkTypes.NetworkConfig>(NetworkTypes.DEFAULT_NETWORK_CONFIG());
-const configBaseline = ref<{ network_name: string; network_secret: string }>({ network_name: '', network_secret: '' });
 let configRequest = 0;
 
 watch(editMemberVisible, (visible) => {
@@ -440,10 +369,6 @@ const loadMemberConfigForm = async (member: CentralNetworkMember) => {
         const raw = await api?.get_member_config(networkId.value, member.device_id);
         if (request !== configRequest) return;
         configForm.value = NetworkTypes.normalizeNetworkConfig(raw);
-        configBaseline.value = {
-            network_name: String(configForm.value.network_name ?? ''),
-            network_secret: String(configForm.value.network_secret ?? ''),
-        };
         configLoaded.value = true;
     } catch (e: any) {
         if (request !== configRequest) return;
@@ -453,15 +378,9 @@ const loadMemberConfigForm = async (member: CentralNetworkMember) => {
 
 const saveMemberConfig = async () => {
     if (!configMember.value) return;
-    const form = configForm.value;
-    if (String(form.network_name ?? '') !== configBaseline.value.network_name
-        || String(form.network_secret ?? '') !== configBaseline.value.network_secret) {
-        toast.add({ severity: 'warn', summary: t('web.network_detail.advanced_config'),
-            detail: t('web.network_detail.identity_ignored'), life: 4000 });
-    }
     configSaving.value = true;
     try {
-        await api?.set_member_config(networkId.value, configMember.value.device_id, NetworkTypes.toBackendNetworkConfig(form));
+        await api?.set_member_config(networkId.value, configMember.value.device_id, NetworkTypes.toBackendNetworkConfig(configForm.value));
         editMemberVisible.value = false;
         await loadAll();
         toast.add({ severity: 'success', summary: t('web.network_detail.advanced_config'), detail: t('web.device_management.config_saved'), life: 2000 });
@@ -927,6 +846,7 @@ const switchTab = async (tab: string) => {
         // arrived yet; otherwise a Gateway network would load as an empty
         // list and saving would silently downgrade it to Standalone.
         await loadGatewayInfo();
+        if (detailUnmounted) return;
         loadSettingsForm();
     }
 };
@@ -1249,21 +1169,15 @@ const switchTab = async (tab: string) => {
                         <label for="regenerate-secret" class="text-sm">{{ t('web.network_detail.regenerate_secret') }}</label>
                     </div>
                 </div>
-                <div v-if="gatewayFollowed()" class="flex items-start gap-2 p-3 surface-100 rounded-md">
-                    <i class="pi pi-check-circle text-green-500 mt-0.5"></i>
-                    <div class="text-sm">{{ t('web.network_detail.gateway_followed') }}</div>
-                </div>
-                <div class="flex items-center">
-                    <label for="settings-initial-nodes">{{ t('initial_nodes') }}</label>
-                    <span class="pi pi-question-circle ml-2 self-center" v-tooltip="t('initial_nodes_help')"></span>
-                </div>
-                <div class="items-center flex flex-col p-fluid gap-y-2">
-                    <UrlListInput id="settings-initial-nodes" v-model="initialNodes" :protos="protos"
-                        defaultUrl="tcp://:11010" :add-label="t('add_initial_node')"
-                        :placeholder="t('initial_node_placeholder')" />
-                </div>
+                <NetworkConnectionFields
+                    v-model="settingsConnectionDraft"
+                    :gateway-state="gatewayState"
+                    :gateway-info="gatewayInfo"
+                    input-id="settings-initial-nodes"
+                    @retry-gateway="loadGatewayInfo()"
+                />
                 <div class="flex gap-2">
-                    <Button :label="t('web.common.save')" icon="pi pi-check" :loading="savingSettings" @click="saveSettings" />
+                    <Button :label="t('web.common.save')" icon="pi pi-check" :loading="savingSettings" :disabled="!canSaveSettings" @click="saveSettings" />
                 </div>
                 <div class="mt-6 pt-4 border-t border-red-200 flex flex-col gap-2">
                     <div class="text-lg font-semibold text-red-500">{{ t('web.network_detail.danger_zone') }}</div>
@@ -1281,39 +1195,14 @@ const switchTab = async (tab: string) => {
         </Tabs>
 
         <!-- add member dialog -->
-        <Dialog v-model:visible="addMemberVisible" modal class="console-dialog" :header="t('web.network_detail.add_member')" :style="{ width: '32rem' }">
-            <div class="flex flex-col gap-2">
-                <div v-if="candidateDevices.length === 0" class="text-sm text-500">
-                    {{ t('web.network_detail.no_candidate_devices') }}
-                </div>
-            </div>
-            <DataTable v-model:selection="selectedDevices" :value="candidateDevices" dataKey="machine_id" size="small" scrollable
-                scrollHeight="20rem" selectionMode="multiple">
-                <Column selectionMode="multiple" style="width: 3rem" />
-                <Column field="hostname" :header="t('web.device.hostname')" />
-                <Column field="easytier_version" :header="t('web.device.version')" />
-            </DataTable>
-            <div class="flex flex-col gap-2 mt-2">
-                <div class="flex items-center gap-2">
-                    <InputSwitch inputId="add-temporary" v-model="addTemporary" :disabled="!network?.secure_mode" />
-                    <label for="add-temporary" class="text-sm"
-                        :class="{ 'text-500': !network?.secure_mode }">{{ t('web.network_detail.add_temporary_member') }}</label>
-                    <span class="pi pi-question-circle text-sm" v-tooltip.top="network?.secure_mode
-                        ? t('web.network_detail.add_temporary_hint')
-                        : t('web.network_detail.add_temporary_needs_secure')"></span>
-                </div>
-                <div v-if="addTemporary" class="flex items-center gap-2">
-                    <label for="add-ttl" class="text-sm">{{ t('web.network_detail.credential_ttl') }}</label>
-                    <SelectButton v-model="addTtlHours" :options="addTtlOptions"
-                        optionLabel="label" optionValue="value" size="small" />
-                </div>
-            </div>
-            <template #footer>
-                <Button :label="t('web.common.cancel')" icon="pi pi-times" text severity="secondary" @click="addMemberVisible = false" />
-                <Button :label="t('web.common.confirm')" icon="pi pi-check" :loading="adding" :disabled="selectedDevices.length === 0"
-                    @click="addMembers" />
-            </template>
-        </Dialog>
+        <AddNetworkMembersDialog
+            v-model:visible="addMemberVisible"
+            :api="api"
+            :network-id="networkId"
+            :secure-mode="network?.secure_mode ?? false"
+            :member-device-ids="memberDeviceIds"
+            @added="loadAll"
+        />
 
         <!-- edit member dialog -->
         <Dialog v-model:visible="editMemberVisible" modal class="console-dialog"
@@ -1379,7 +1268,7 @@ const switchTab = async (tab: string) => {
                     </TabPanel>
                     <TabPanel value="advanced">
                         <div v-if="!configLoaded" class="flex justify-center py-6"><ProgressSpinner /></div>
-                        <Config v-else v-model:cur-network="configForm" :config-invalid="false" :hide-secure-mode="true"
+                        <Config v-else v-model:cur-network="configForm" :config-invalid="false" :member-only="true"
                             :edit-vpn-portal-clients="true" />
                     </TabPanel>
                 </TabPanels>
