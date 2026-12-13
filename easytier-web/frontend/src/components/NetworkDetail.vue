@@ -4,9 +4,10 @@ import { v4 as uuidv4 } from 'uuid';
 import { Button, Column, ConfirmDialog, DataTable, Dialog, Drawer, InputSwitch, InputText, Message, ProgressSpinner, ScrollPanel, Select, SelectButton, Skeleton, Tab, TabList, TabPanel, TabPanels, Tabs, Tag, useConfirm, useToast } from 'primevue';
 import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
-import { Config, NetworkTypes, UrlListInput, Utils } from 'easytier-frontend-lib';
+import { Config, NetworkTypes, ShareConfigDialog, UrlListInput, Utils, type Api } from 'easytier-frontend-lib';
 import AclPolicyTab from './AclPolicyTab.vue';
 import ApiClient, { type CentralNetworkDetail, type CentralNetworkMember, type NetworkCredential, type NodeAclRuleStat, type NodePeerInfo, type NodeRouteInfo, type TemporaryPeer } from '../modules/api';
+import { useLiveStore } from '../modules/live-store';
 import { normalizeVirtualSubnet } from '../modules/virtual-subnet';
 
 const { t } = useI18n()
@@ -14,6 +15,7 @@ const route = useRoute();
 const router = useRouter();
 const toast = useToast();
 const confirm = useConfirm();
+const liveStore = useLiveStore();
 
 const props = defineProps({
     api: ApiClient,
@@ -29,31 +31,48 @@ const temporaryPeers = ref<TemporaryPeer[]>([]);
 const loadError = ref<string | undefined>(undefined);
 
 const activeTab = ref('members');
+let loadAllPromise: Promise<void> | undefined;
+let loadAllPending = false;
+let detailUnmounted = false;
 
-const loadAll = async () => {
-    try {
-        network.value = await api?.get_network(networkId.value);
-        loadError.value = undefined;
-    } catch (e: any) {
-        loadError.value = e?.response?.data?.message ?? String(e);
-        return;
+const loadAll = (): Promise<void> => {
+    if (detailUnmounted) return Promise.resolve();
+    if (loadAllPromise) {
+        loadAllPending = true;
+        return loadAllPromise;
     }
-    try {
-        const view = await api?.list_network_members(networkId.value);
-        members.value = view?.members;
-        temporaryPeers.value = view?.temporary_peers ?? [];
-    } catch (e) {
-        loadError.value = String(e);
-        console.error(e);
-    }
-    if (network.value?.secure_mode && credentials.value !== undefined) {
-        loadCredentials();
-    }
+    const run = (async () => {
+        try {
+            do {
+                loadAllPending = false;
+                try {
+                    network.value = await api?.get_network(networkId.value);
+                    loadError.value = undefined;
+                } catch (e: any) {
+                    loadError.value = e?.response?.data?.message ?? String(e);
+                    continue;
+                }
+                if (detailUnmounted) return;
+                try {
+                    const view = await api?.list_network_members(networkId.value);
+                    members.value = view?.members;
+                    temporaryPeers.value = view?.temporary_peers ?? [];
+                } catch (e) {
+                    loadError.value = String(e);
+                    console.error(e);
+                }
+                if (detailUnmounted) return;
+                if (network.value?.secure_mode && credentials.value !== undefined) {
+                    await loadCredentials();
+                }
+            } while (loadAllPending && !detailUnmounted);
+        } finally {
+            loadAllPromise = undefined;
+        }
+    })();
+    loadAllPromise = run;
+    return run;
 };
-
-const periodFunc = new Utils.PeriodicTask(async () => {
-    await loadAll();
-}, 2000);
 
 const loadGatewayInfo = async () => {
     if (gatewayInfo.value !== undefined) {
@@ -66,15 +85,24 @@ const loadGatewayInfo = async () => {
     }
 };
 
+watch(
+    () => [liveStore?.networksRevision.value, liveStore?.devicesRevision.value, liveStore?.fallbackTick.value],
+    () => {
+        if (network.value !== undefined || loadError.value !== undefined || loadAllPromise !== undefined) {
+            void loadAll();
+        }
+    },
+);
+
 onMounted(async () => {
     // Load both in parallel; the settings form must not read a Gateway
     // network before the gateway info is available.
     await Promise.all([loadAll(), loadGatewayInfo()]);
-    periodFunc.start();
 });
 
 onUnmounted(() => {
-    periodFunc.stop();
+    detailUnmounted = true;
+    loadAllPending = false;
     window.clearInterval(nodeDetailTimer);
     configRequest++;
 });
@@ -462,6 +490,29 @@ const nodeLoggerLevel = ref<number | undefined>(undefined);
 const nodeLoggerSaving = ref(false);
 const nodeTomlConfig = ref<string | undefined>(undefined);
 const nodeConfigVisible = ref(false);
+const nodeShareVisible = ref(false);
+
+const nodeShareName = computed(() => {
+    const memberLabel = nodeDetailMember.value?.hostname_override
+        || nodeDetailMember.value?.alias
+        || nodeDetailMember.value?.hostname
+        || nodeDetailMember.value?.device_id;
+    const netLabel = network.value?.display_name || network.value?.network_name;
+    return [netLabel, memberLabel].filter(Boolean).join(' · ');
+});
+
+const createNodeShare = computed(() => api
+    ? (req: Api.CreateShareRequest) => api.create_share(req)
+    : undefined);
+
+const revokeNodeShare = computed(() => api
+    ? (code: string) => api.revoke_share(code)
+    : undefined);
+
+const openNodeShareQr = () => {
+    if (!nodeTomlConfig.value) return;
+    nodeShareVisible.value = true;
+};
 
 const loggerLevelOptions = computed(() => [
     { label: t('web.network_detail.log_disabled'), value: 0 },
@@ -533,6 +584,7 @@ const nodeRoutes = ref<NodeRouteInfo[] | undefined>(undefined);
 const nodePeers = ref<NodePeerInfo[] | undefined>(undefined);
 const nodeAclStats = ref<NodeAclRuleStat[] | undefined>(undefined);
 const nodeDetailError = ref<string | undefined>(undefined);
+const nodeDetailRefreshing = ref(false);
 
 const ipv4ToString = (addr?: { address?: { addr?: number } } | null) => {
     const value = addr?.address?.addr;
@@ -541,23 +593,28 @@ const ipv4ToString = (addr?: { address?: { addr?: number } } | null) => {
         : '';
 };
 
-const loadNodeDetail = async () => {
-    if (!nodeDetailMember.value) return;
+const loadNodeDetail = async (manual = false) => {
+    if (!nodeDetailMember.value || !nodeDetailVisible.value) return;
+    if (manual) nodeDetailRefreshing.value = true;
     const machine_id = nodeDetailMember.value.device_id;
     const inst_id = networkId.value;
     nodeDetailError.value = undefined;
-    const results = await Promise.allSettled([
-        api?.get_node_routes(machine_id, inst_id),
-        api?.get_node_peers(machine_id, inst_id),
-        api?.get_node_acl_stats(machine_id, inst_id),
-    ]);
-    if (results[0].status === 'fulfilled') nodeRoutes.value = results[0].value ?? [];
-    if (results[1].status === 'fulfilled') nodePeers.value = results[1].value ?? [];
-    if (results[2].status === 'fulfilled') nodeAclStats.value = results[2].value ?? [];
-    nodeDetailError.value = results.find(r => r.status === 'rejected')
-        ? String((results.find(r => r.status === 'rejected') as PromiseRejectedResult)?.reason?.response?.data?.message
-            ?? (results.find(r => r.status === 'rejected') as PromiseRejectedResult)?.reason)
-        : undefined;
+    try {
+        const results = await Promise.allSettled([
+            api?.get_node_routes(machine_id, inst_id),
+            api?.get_node_peers(machine_id, inst_id),
+            api?.get_node_acl_stats(machine_id, inst_id),
+        ]);
+        if (results[0].status === 'fulfilled') nodeRoutes.value = results[0].value ?? [];
+        if (results[1].status === 'fulfilled') nodePeers.value = results[1].value ?? [];
+        if (results[2].status === 'fulfilled') nodeAclStats.value = results[2].value ?? [];
+        nodeDetailError.value = results.find(r => r.status === 'rejected')
+            ? String((results.find(r => r.status === 'rejected') as PromiseRejectedResult)?.reason?.response?.data?.message
+                ?? (results.find(r => r.status === 'rejected') as PromiseRejectedResult)?.reason)
+            : undefined;
+    } finally {
+        if (manual) nodeDetailRefreshing.value = false;
+    }
 };
 
 let nodeDetailTimer: number | undefined;
@@ -568,10 +625,14 @@ const openNodeDetail = (member: CentralNetworkMember) => {
     nodeAclStats.value = undefined;
     nodeDetailVisible.value = true;
     nodeLoggerLevel.value = undefined;
-    loadNodeDetail();
-    loadNodeGeneral();
+    void loadNodeDetail();
+    void loadNodeGeneral();
     window.clearInterval(nodeDetailTimer);
-    nodeDetailTimer = window.setInterval(loadNodeDetail, 5_000);
+    nodeDetailTimer = window.setInterval(() => {
+        if (nodeDetailVisible.value) {
+            void loadNodeDetail();
+        }
+    }, 5_000);
 };
 const closeNodeDetail = () => {
     window.clearInterval(nodeDetailTimer);
@@ -1391,10 +1452,22 @@ const switchTab = async (tab: string) => {
                             <span v-if="nodeDetailMember?.version">v{{ nodeDetailMember.version.split('-')[0] }}</span>
                         </div>
                     </div>
-                    <span class="node-drawer-presence">
-                        <span class="status-dot" :class="nodeDetailMember?.online ? 'online' : 'offline'" aria-hidden="true"></span>
-                        {{ t(nodeDetailMember?.online ? 'web.device.online' : 'web.device.offline') }}
-                    </span>
+                    <div class="flex items-center gap-2 shrink-0">
+                        <Button
+                            icon="pi pi-refresh"
+                            text
+                            rounded
+                            size="small"
+                            severity="secondary"
+                            :loading="nodeDetailRefreshing"
+                            :aria-label="t('web.console.refresh')"
+                            @click="loadNodeDetail(true)"
+                        />
+                        <span class="node-drawer-presence">
+                            <span class="status-dot" :class="nodeDetailMember?.online ? 'online' : 'offline'" aria-hidden="true"></span>
+                            {{ t(nodeDetailMember?.online ? 'web.device.online' : 'web.device.offline') }}
+                        </span>
+                    </div>
                 </div>
             </template>
             <div class="node-drawer-main">
@@ -1566,11 +1639,21 @@ const switchTab = async (tab: string) => {
                 <div v-else class="text-center py-6 text-500">—</div>
             </ScrollPanel>
             <template #footer>
+                <Button :label="t('web.network_detail.share_qr')" icon="pi pi-qrcode" severity="secondary" outlined :disabled="!nodeTomlConfig" @click="openNodeShareQr" />
                 <Button :label="t('copy_config')" icon="pi pi-copy" text severity="secondary" :disabled="!nodeTomlConfig" @click="copyNodeConfig" />
                 <Button :label="t('web.network_detail.download')" icon="pi pi-download" text severity="secondary" :disabled="!nodeTomlConfig" @click="downloadNodeConfig" />
                 <Button :label="t('web.common.cancel')" icon="pi pi-times" text severity="secondary" @click="nodeConfigVisible = false" />
             </template>
         </Dialog>
+
+        <ShareConfigDialog
+            v-model:visible="nodeShareVisible"
+            :toml-config="nodeTomlConfig ?? ''"
+            :name="nodeShareName"
+            :create-share="createNodeShare"
+            :revoke-share="revokeNodeShare"
+            :share-base-url="api?.api_base_url() ?? ''"
+        />
     </div>
 </template>
 

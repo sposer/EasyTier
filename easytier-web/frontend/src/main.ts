@@ -13,6 +13,7 @@ import { I18nUtils } from 'easytier-frontend-lib'
 import { createRouter, createWebHashHistory } from 'vue-router'
 import MainPage from './components/MainPage.vue'
 import Login from './components/Login.vue'
+import Downloads from './components/Downloads.vue'
 import DeviceList from './components/DeviceList.vue'
 import DeviceManagement from './components/DeviceManagement.vue'
 import Dashboard from './components/Dashboard.vue'
@@ -22,6 +23,12 @@ import DialogService from 'primevue/dialogservice';
 import ToastService from 'primevue/toastservice';
 
 const routes = [
+    {
+        path: '/downloads',
+        name: 'publicDownloads',
+        component: Downloads,
+        props: { publicView: true },
+    },
     {
         path: '/auth', children: [
             {
@@ -68,6 +75,12 @@ const routes = [
                 path: 'networks/:networkId',
                 name: 'networkDetail',
                 component: NetworkDetail,
+            },
+            {
+                path: 'downloads',
+                name: 'downloads',
+                component: Downloads,
+                props: { publicView: false },
             },
         ]
     },

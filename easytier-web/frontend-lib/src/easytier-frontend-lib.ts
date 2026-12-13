@@ -1,7 +1,7 @@
 import './style.css'
 
 import type { App } from 'vue';
-import { Config, Status, ConfigEditDialog, RemoteManagement, UrlListInput } from "./components";
+import { Config, Status, ConfigEditDialog, RemoteManagement, UrlListInput, QrCodeBox, ShareConfigDialog } from "./components";
 import Aura from '@primeuix/themes/aura';
 import PrimeVue from 'primevue/config'
 
@@ -16,6 +16,7 @@ import { vTooltip } from 'floating-vue';
 
 import * as Api from './modules/api';
 import * as Utils from './modules/utils';
+import * as ShareUri from './modules/shareUri';
 
 export interface FrontendLibOptions {
     /// Skip the built-in PrimeVue theme config so the host app can install
@@ -65,10 +66,12 @@ const EasytierFrontendLib: { install: (app: App, options?: FrontendLibOptions) =
         app.component('Status', Status);
         app.component('HumanEvent', HumanEvent);
         app.component('RemoteManagement', RemoteManagement);
+        app.component('QrCodeBox', QrCodeBox);
+        app.component('ShareConfigDialog', ShareConfigDialog);
         app.directive('tooltip', vTooltip as any);
     }
 };
 
 export default EasytierFrontendLib;
 
-export { Config, ConfigEditDialog, RemoteManagement, Status, UrlListInput, I18nUtils, NetworkTypes, Api, Utils };
+export { Config, ConfigEditDialog, RemoteManagement, Status, UrlListInput, QrCodeBox, ShareConfigDialog, I18nUtils, NetworkTypes, Api, Utils, ShareUri };

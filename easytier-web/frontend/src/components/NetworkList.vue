@@ -1,16 +1,18 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import { Button, Column, DataTable, Dialog, InputSwitch, InputText, Message, Skeleton, Tag, useToast } from 'primevue';
 import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
-import { NetworkTypes, UrlListInput, Utils } from 'easytier-frontend-lib';
+import { NetworkTypes, UrlListInput } from 'easytier-frontend-lib';
 import ApiClient, { type CentralNetworkSettings, type CentralNetworkSummary, type GatewayInfo } from '../modules/api';
+import { useLiveStore } from '../modules/live-store';
 import { normalizeVirtualSubnet } from '../modules/virtual-subnet';
 
 const { t } = useI18n()
 const route = useRoute();
 const router = useRouter();
 const toast = useToast();
+const liveStore = useLiveStore();
 
 const props = defineProps({
     api: ApiClient,
@@ -18,12 +20,12 @@ const props = defineProps({
 
 const api = props.api;
 
-const networks = ref<CentralNetworkSummary[] | undefined>(undefined);
+const networks = computed<CentralNetworkSummary[] | undefined>(() => liveStore?.networks.value);
 const gatewayInfo = ref<GatewayInfo | undefined>(undefined);
 const advancedMode = ref(false);
 const search = ref('');
-const loadError = ref(false);
-const refreshing = ref(false);
+const loadError = computed(() => liveStore?.networksError.value ?? false);
+const refreshing = computed(() => liveStore?.refreshing.value ?? false);
 const filteredNetworks = computed(() => {
     const query = search.value.trim().toLocaleLowerCase();
     return (networks.value ?? []).filter(network =>
@@ -58,38 +60,15 @@ const createForm = ref({
 const initialNodes = ref<string[]>([]);
 
 const loadNetworks = async () => {
-    if (refreshing.value) return;
-    refreshing.value = true;
-    try {
-        networks.value = await api?.list_networks();
-        loadError.value = false;
-    } catch (e) {
-        loadError.value = true;
-        console.error(e);
-    } finally {
-        refreshing.value = false;
-    }
+    await liveStore?.refreshNetworks(true);
 };
 
-const periodFunc = new Utils.PeriodicTask(async () => {
-    try {
-        await loadNetworks();
-    } catch (e) {
-        console.error(e);
-    }
-}, 2000);
-
 onMounted(async () => {
-    periodFunc.start();
     try {
         gatewayInfo.value = await api?.get_gateway_info();
     } catch (e) {
         gatewayInfo.value = { enabled: false, relay_data: false };
     }
-});
-
-onUnmounted(() => {
-    periodFunc.stop();
 });
 
 const openCreate = () => {

@@ -94,6 +94,29 @@ copy_config: Copy Config
 config_copied: Copied
 config_generation_failed: Generation failed
 config_copy_failed: Copy failed
+share_qr_title: Share Configuration QR
+share_qr_action: Share QR
+share_qr_server_hint: Scan with EasyTier GUI or Android to import this network configuration via a short-lived server ticket.
+share_qr_offline_hint: Scan with EasyTier GUI or Android to import this configuration offline directly from the QR code.
+share_qr_alt: Network configuration share QR code
+share_qr_render_failed: Could not render QR code. Copy or export the configuration instead.
+share_qr_ttl: Expiration
+share_qr_ttl_5m: 5 minutes
+share_qr_ttl_10m: 10 minutes
+share_qr_ttl_1h: 1 hour
+share_qr_ttl_24h: 24 hours
+share_qr_max_uses: Max uses
+share_qr_uses_count: "{count} uses"
+share_qr_regenerate: Regenerate
+share_qr_revoke: Revoke Share
+share_qr_revoked: This share code has been revoked and can no longer be redeemed.
+share_qr_expires: "Expires {time}"
+share_qr_remaining: "{remaining} / {max} left"
+share_qr_copy_link: Copy Link
+share_qr_copy_failed: Could not copy link. Select and copy manually.
+share_qr_use_offline: Use offline QR instead
+share_qr_use_server: Switch back to server ticket
+share_qr_too_large: Configuration is too large for an offline QR code. Download the TOML file or use a server share instead.
 magisk_module_configuration: EasyTier Module Configuration
 magisk_status_loading: Loading status
 magisk_status_running: Running
@@ -380,10 +403,26 @@ web:
     block_device_hint: "A blocked device cannot re-register; unblock it from the bell menu."
     no_block_device_hint: "Without blocking, the device re-registers itself automatically on its next connection."
     enroll_title: "Device Enrollment"
-    enroll_hint: "Run this command on a device to enroll it with this console:"
+    enroll_hint: "Scan the QR code in EasyTier GUI / Android or run a command below to enroll a device:"
     enroll_copy: "Copy enrollment command"
+    enroll_qr_title: "Scan with EasyTier App"
+    enroll_qr_hint: "Scan in EasyTier GUI or Android to enroll with secure mode enabled."
+    enroll_server_url: "Config Server URL"
+    enroll_cli_command: "CLI Command"
+    enroll_linux_install: "Linux One-Line Install"
+    enroll_copy_url: "Copy config server URL"
+    enroll_copy_linux: "Copy Linux install command"
+    enroll_copied: "Copied to clipboard"
+    enroll_downloads_cta: "Download EasyTier Clients"
+    enroll_open_guide: "QR & Install Guide"
     enroll_token_note: "The path at the end is the enrollment token (your username). Enrolled devices show up in the device list."
     enroll_webhook_note: "This console issues enrollment tokens through an external auth system; replace the username at the end with the token it assigned."
+    live_connected: "Live"
+    live_reconnecting: "Reconnecting"
+    live_connecting: "Connecting"
+    live_fallback: "Auto Sync"
+    live_sync_note: "Live updates synced automatically via server push"
+    live_reconnecting_note: "Live stream interrupted — reconnecting automatically…"
     blocked_devices: "Blocked Devices"
     blocked_empty: "No blocked devices."
     blocked_attempted: "{time} connection attempt blocked ({count} total)"
@@ -420,15 +459,21 @@ web:
     view_card: "Card view"
   login:
     title: Login
+    subtitle: Sign in to manage your EasyTier devices and mesh networks
+    register_subtitle: Create a console account to start managing devices
+    registration_disabled: Self-registration is disabled on this console. Contact your administrator for an account.
     username: Username
     password: Password
     submit: Login
     register: Register
     remember_me: Remember Me
     captcha: Captcha
+    refresh_captcha: Refresh captcha
     back_to_login: Back to Login
     login: Login
     sso_login: "SSO Login"
+    downloads_cta: Client Downloads
+    downloads_hint: Get EasyTier for Windows, Android, and Linux
 
   register:
     title: Register
@@ -448,6 +493,45 @@ web:
     language: Language
     change_password: Change Password
     network_list: Networks
+    downloads: Client Downloads
+
+  downloads:
+    title: Client Downloads
+    subtitle: Download prebuilt EasyTier clients for your devices or run the one-line Linux installer
+    back_to_login: Back to Login
+    back_to_console: Open Console
+    recommended_badge: Recommended for this device
+    detected_os: "Detected: {os}"
+    version_label: "Version {version}"
+    built_at: "Built {time}"
+    download_now: Download
+    download_apk: Download APK
+    copy_sha256: Copy SHA-256
+    sha256_copied: SHA-256 copied
+    scan_apk_title: Scan on Android
+    scan_apk_hint: Scan with your phone or tablet camera to download the APK directly
+    show_qr: Show QR Code
+    apk_qr_alt: Android APK download QR code
+    linux_script_title: One-line Linux installer
+    linux_script_prefilled: Prefilled with your console enrollment address and secure mode
+    linux_script_generic: Installs EasyTier CLI and systemd service
+    copy_script: Copy Command
+    script_copied: Install command copied
+    platform_windows: Windows
+    platform_windows_desc: Desktop GUI installer and standalone CLI for Windows x64
+    platform_android: Android
+    platform_android_desc: Native Android APK (ARM64) with built-in QR enrollment and config scanner
+    platform_linux: Linux
+    platform_linux_desc: Fast one-line installer or portable x86_64 archive for servers and routers
+    kind_gui: Desktop GUI
+    kind_cli: CLI Package
+    kind_apk: Android APK
+    recommended_tag: Recommended
+    manifest_unavailable: Release manifest is currently unavailable.
+    manifest_unavailable_hint: You can browse the release directory directly or retry loading the catalog.
+    browse_releases: Browse Releases Directory
+    all_platforms: All Platforms
+    other_platforms: Other Downloads
 
   device:
     list: Device List
@@ -472,6 +556,7 @@ web:
   device_management:
     edit_network: Edit Network
     export_config: Export Config
+    share_qr: Share QR
     delete_network: Delete Network
     network: Network
     select_network: Select Network
@@ -614,6 +699,7 @@ web:
     log_trace: Trace
     export_config: Export Config
     export_config_hint: The node's effective TOML config (as easytier-cli node config)
+    share_qr: Share QR
     download: Download
     node_detail: Node Detail
     node_detail_offline: Node detail requires the device to be online

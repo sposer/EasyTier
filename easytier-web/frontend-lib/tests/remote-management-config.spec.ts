@@ -110,6 +110,7 @@ vi.mock('primevue', async () => {
   return {
     Button: ButtonStub,
     ConfirmPopup: PassThrough,
+    Dialog: PassThrough,
     Divider: PassThrough,
     IftaLabel: PassThrough,
     Menu: MenuStub,

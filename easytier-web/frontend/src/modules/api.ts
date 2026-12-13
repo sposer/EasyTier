@@ -10,6 +10,42 @@ export interface OidcConfigResponse {
     enabled: boolean;
 }
 
+export interface PublicInfo {
+    version: string;
+    registration_enabled: boolean;
+    oidc_enabled: boolean;
+    downloads_base_url: string;
+}
+
+export interface WorkspaceSnapshotEvent {
+    summary: Summary;
+    machines: Array<any>;
+    networks: CentralNetworkSummary[];
+    blocked: BlockedDevice[];
+}
+
+export interface WorkspaceMachinesEvent {
+    summary: Summary;
+    machines: Array<any>;
+}
+
+export interface WorkspaceNetworksEvent {
+    networks: CentralNetworkSummary[];
+}
+
+export interface WorkspaceBlockedEvent {
+    blocked: BlockedDevice[];
+}
+
+export interface WorkspaceEventHandlers {
+    onOpen?: () => void;
+    onSnapshot?: (data: WorkspaceSnapshotEvent) => void;
+    onMachines?: (data: WorkspaceMachinesEvent) => void;
+    onNetworks?: (data: WorkspaceNetworksEvent) => void;
+    onBlocked?: (data: WorkspaceBlockedEvent) => void;
+    onError?: (err?: Event, info?: Api.EventStreamErrorInfo) => void;
+}
+
 // 定义接口返回的数据结构
 export interface LoginResponse {
     success: boolean;
@@ -214,11 +250,13 @@ export interface AclPolicyInfo {
 
 export class ApiClient {
     private client: AxiosInstance;
+    private baseUrl: string;
     private authFailedCb: Function | undefined;
 
     constructor(baseUrl: string, authFailedCb: Function | undefined = undefined) {
+        this.baseUrl = baseUrl.replace(/\/+$/, '');
         this.client = axios.create({
-            baseURL: baseUrl.replace(/\/+$/, '') + '/api/v1',
+            baseURL: this.baseUrl + '/api/v1',
             withCredentials: true, // 如果需要支持跨域携带cookie
             headers: {
                 'Content-Type': 'application/json',
@@ -517,6 +555,68 @@ export class ApiClient {
         return this.client.defaults.baseURL + '/auth/captcha';
     }
 
+    public api_base_url(): string {
+        return this.baseUrl;
+    }
+
+    public async get_public_info(): Promise<PublicInfo> {
+        return await this.client.get<any, PublicInfo>('/public-info');
+    }
+
+    public async create_share(request: Api.CreateShareRequest): Promise<Api.ShareSummary> {
+        return await this.client.post<any, Api.ShareSummary>('/shares', request);
+    }
+
+    public async list_shares(): Promise<Api.ShareSummary[]> {
+        const response = await this.client.get<any, { shares?: Api.ShareSummary[] }>('/shares');
+        return response.shares ?? [];
+    }
+
+    public async revoke_share(code: string): Promise<undefined> {
+        await this.client.delete(`/shares/${encodeURIComponent(code)}`);
+    }
+
+    public subscribe_workspace_events(handlers: WorkspaceEventHandlers): () => void {
+        if (typeof EventSource === 'undefined') {
+            queueMicrotask(() => handlers.onError?.(undefined, { closed: true }));
+            return () => {};
+        }
+
+        let closed = false;
+        const source = new EventSource(`${this.baseUrl}/api/v1/events`, { withCredentials: true });
+
+        const parseAndCall = <T>(event: Event, fn?: (data: T) => void) => {
+            if (closed || !fn) return;
+            try {
+                const raw = (event as MessageEvent<string>).data;
+                if (typeof raw === 'string' && raw.length > 0) {
+                    fn(JSON.parse(raw) as T);
+                }
+            } catch (error) {
+                console.error('Failed to parse workspace SSE payload', error);
+            }
+        };
+
+        source.addEventListener('open', () => {
+            if (!closed) handlers.onOpen?.();
+        });
+        source.addEventListener('snapshot', (event) => parseAndCall(event, handlers.onSnapshot));
+        source.addEventListener('machines', (event) => parseAndCall(event, handlers.onMachines));
+        source.addEventListener('networks', (event) => parseAndCall(event, handlers.onNetworks));
+        source.addEventListener('blocked', (event) => parseAndCall(event, handlers.onBlocked));
+        source.addEventListener('error', (event) => {
+            if (!closed) {
+                handlers.onError?.(event, { closed: source.readyState === EventSource.CLOSED });
+            }
+        });
+
+        return () => {
+            if (closed) return;
+            closed = true;
+            source.close();
+        };
+    }
+
     public async getOidcConfig(): Promise<OidcConfigResponse> {
         try {
             const response = await this.client.get<any, OidcConfigResponse>('/auth/oidc/config');
@@ -531,17 +631,19 @@ export class ApiClient {
     }
 
     public get_remote_client(machine_id: string): Api.RemoteClient {
-        return new WebRemoteClient(machine_id, this.client);
+        return new WebRemoteClient(machine_id, this.client, this);
     }
 }
 
 class WebRemoteClient implements Api.RemoteClient {
     private machine_id: string;
     private client: AxiosInstance;
+    private apiClient: ApiClient;
 
-    constructor(machine_id: string, client: AxiosInstance) {
+    constructor(machine_id: string, client: AxiosInstance, apiClient: ApiClient) {
         this.machine_id = machine_id;
         this.client = client;
+        this.apiClient = apiClient;
     }
     async validate_config(config: NetworkTypes.NetworkConfig): Promise<Api.ValidateConfigResponse> {
         const response = await this.client.post<NetworkTypes.NetworkConfig, ValidateConfigResponse>(`/machines/${this.machine_id}/validate-config`, {
@@ -650,6 +752,59 @@ class WebRemoteClient implements Api.RemoteClient {
             instance_ids: instance_ids
         });
         return response;
+    }
+    subscribe_machine_events(inst_id: string | undefined, handlers: Api.MachineEventHandlers): () => void {
+        if (typeof EventSource === 'undefined') {
+            queueMicrotask(() => handlers.onError?.(undefined, { closed: true }));
+            return () => {};
+        }
+
+        let closed = false;
+        const params = new URLSearchParams({ interval_ms: '2000' });
+        if (inst_id) {
+            params.set('inst_id', inst_id);
+        }
+        const url = `${this.apiClient.api_base_url()}/api/v1/machines/${encodeURIComponent(this.machine_id)}/events?${params.toString()}`;
+        const source = new EventSource(url, { withCredentials: true });
+
+        const parseAndCall = <T>(event: Event, fn?: (data: T) => void) => {
+            if (closed || !fn) return;
+            try {
+                const raw = (event as MessageEvent<string>).data;
+                if (typeof raw === 'string' && raw.length > 0) {
+                    fn(JSON.parse(raw) as T);
+                }
+            } catch (error) {
+                console.error('Failed to parse machine SSE payload', error);
+            }
+        };
+
+        source.addEventListener('open', () => {
+            if (!closed) handlers.onOpen?.();
+        });
+        source.addEventListener('instances', (event) => parseAndCall(event, handlers.onInstances));
+        source.addEventListener('network_info', (event) => parseAndCall(event, handlers.onNetworkInfo));
+        source.addEventListener('stream_error', (event) => parseAndCall(event, handlers.onStreamError));
+        source.addEventListener('error', (event) => {
+            if (!closed) {
+                handlers.onError?.(event, { closed: source.readyState === EventSource.CLOSED });
+            }
+        });
+
+        return () => {
+            if (closed) return;
+            closed = true;
+            source.close();
+        };
+    }
+    async create_share(req: Api.CreateShareRequest): Promise<Api.ShareSummary> {
+        return await this.apiClient.create_share(req);
+    }
+    async revoke_share(code: string): Promise<undefined> {
+        await this.apiClient.revoke_share(code);
+    }
+    share_base_url(): string {
+        return this.apiClient.api_base_url();
     }
 }
 

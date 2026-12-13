@@ -19,7 +19,10 @@ before(async () => {
             await delay(100);
         }
     }
-    browser = await chromium.launch({ headless: true });
+    browser = await chromium.launch({
+        headless: true,
+        executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined,
+    });
     if (screenshotDir) await mkdir(screenshotDir, { recursive: true });
 });
 
@@ -43,7 +46,7 @@ function fixture() {
         online_member_count: 1, member_count: 2, network_secret: 'test-secret', peer_urls: i === 0 ? [] : ['tcp://192.0.2.1:11010'],
     }));
     const members = [{ member_id: id(101), device_id: id(1), hostname: 'Amsterdam gateway', hostname_override: null, virtual_ipv4: '10.126.126.1', online: true, running: true, version: '2.4.5', error_msg: null, runtime_virtual_ipv4: '10.126.126.1' }];
-    return { machines, networks, members, memberConfig: {}, aclPolicy: { default_action: 'allow', rules: [] }, credentials: [], temporaryPeers: [], nodeRoutes: [], nodePeers: [], nodeAclStats: [], loggerConfig: { level: 'INFO' }, writes: [], requests: [], failures: new Set(), gatewayDelay: 0, gatewayEnabled: true, configServerHost: null };
+    return { machines, networks, members, memberConfig: {}, aclPolicy: { default_action: 'allow', rules: [] }, credentials: [], temporaryPeers: [], nodeRoutes: [], nodePeers: [], nodeAclStats: [], loggerConfig: { level: 'INFO' }, shares: [], writes: [], requests: [], failures: new Set(), gatewayDelay: 0, gatewayEnabled: true, configServerHost: null };
 }
 
 async function open(t, route = '/h', options = {}, configure = () => {}) {
@@ -64,6 +67,9 @@ async function open(t, route = '/h', options = {}, configure = () => {}) {
             };
         });
     }
+    if (state.initScript) {
+        await context.addInitScript(state.initScript);
+    }
     const page = await context.newPage();
     page.setDefaultTimeout(10000);
     const errors = [];
@@ -81,8 +87,38 @@ async function open(t, route = '/h', options = {}, configure = () => {}) {
         state.requests.push({ path, method });
         if (method !== 'GET') state.writes.push({ path, method, payload });
         if (state.failures.has(path)) return route.fulfill({ status: 503, json: { message: 'Test unavailable' } });
+        if (state.beforeRoute) await state.beforeRoute(path, method);
+        if (path === '/events' && state.sseBody) {
+            return route.fulfill({
+                status: 200,
+                contentType: 'text/event-stream',
+                headers: { 'cache-control': 'no-cache' },
+                body: state.sseBody,
+            });
+        }
         let result = {};
-        if (path === '/summary') result = { device_count: state.machines.length };
+        if (path === '/public-info') result = state.publicInfo ?? { version: '2.4.5', registration_enabled: true, oidc_enabled: false, downloads_base_url: '/releases' };
+        else if (path === '/auth/check_login_status') result = { logged_in: state.loggedIn ?? true };
+        else if (path === '/shares' && method === 'POST') {
+            const code = `sh-${state.shares.length + 1}`;
+            const created = {
+                code,
+                kind: payload.kind,
+                name: payload.name ?? null,
+                created_at: new Date().toISOString(),
+                expires_at: new Date(Date.now() + (payload.ttl_seconds ?? 600) * 1000).toISOString(),
+                max_uses: payload.max_uses ?? 5,
+                remaining_uses: payload.max_uses ?? 5,
+            };
+            state.shares.push(created);
+            return route.fulfill({ status: 201, json: created });
+        } else if (path === '/shares' && method === 'GET') {
+            result = { shares: state.shares };
+        } else if (/^\/shares\/[^/]+$/.test(path) && method === 'DELETE') {
+            const code = path.split('/').at(-1);
+            state.shares = state.shares.filter(s => s.code !== code);
+            return route.fulfill({ status: 204, body: '' });
+        } else if (path === '/summary') result = { device_count: state.machines.length };
         else if (path === '/console-info') result = { username: 'test-user', config_server_protocol: 'udp', config_server_port: 22020, config_server_host: state.configServerHost, webhook_auth: state.externalConsole ?? false };
         else if (path === '/machines') result = { machines: state.machines };
         else if (path === '/networks/gateway-info') {
@@ -166,15 +202,15 @@ test('enrollment command uses the console info response', async t => {
     await page.getByText('easytier-core --config-server udp://127.0.0.1:22020/test-user').waitFor();
 });
 
-for (const [apiHost, hostname] of [
-    ['https://api.example.test:8443/', 'api.example.test'],
-    ['http://[2001:db8::1]:8848/', '[2001:db8::1]'],
-    ['.', '127.0.0.1'],
+for (const [apiHost, expectedUrlArg] of [
+    ['https://api.example.test:8443/', 'udp://api.example.test:22020/test-user'],
+    ['http://[2001:db8::1]:8848/', "'udp://[2001:db8::1]:22020/test-user'"],
+    ['.', 'udp://127.0.0.1:22020/test-user'],
 ]) {
     test(`enrollment command uses the configured API hostname for ${apiHost}`, async t => {
         const { page } = await open(t, '/h', {}, state => { state.apiHost = apiHost; });
         await page.getByRole('button', { name: 'Device Enrollment', exact: true }).click();
-        await page.getByText(`easytier-core --config-server udp://${hostname}:22020/test-user`).waitFor();
+        await page.getByText(`easytier-core --config-server ${expectedUrlArg}`).waitFor();
     });
 }
 
@@ -457,12 +493,14 @@ test('ACL rules and network secrets use secure randomness without randomUUID', a
     assert.equal(await page.evaluate(() => typeof crypto.randomUUID), 'undefined');
     await page.getByRole('tab', { name: 'Access Control', exact: true }).click();
     await page.getByRole('button', { name: 'Add Rule', exact: true }).click();
-    const editor = page.getByRole('complementary').filter({ has: page.locator('#acl-rule-name') });
+    const editor = page.getByRole('dialog').or(page.getByRole('complementary')).filter({ has: page.locator('#acl-rule-name') });
     await editor.locator('#acl-rule-name').fill('Allow ping');
     for (const select of ['Search and choose the members that initiate access', 'Search and choose target members or subnets']) {
         await editor.getByText(select, { exact: true }).click();
-        await page.getByRole('option', { name: 'All members', exact: true }).click();
+        const overlay = page.locator('.p-multiselect-overlay').last();
+        await overlay.getByRole('option', { name: 'All members', exact: true }).click();
         await page.keyboard.press('Escape');
+        await overlay.waitFor({ state: 'hidden' }).catch(() => {});
     }
     await editor.getByRole('checkbox', { name: 'ICMP', exact: true }).check();
     await editor.getByRole('button', { name: 'Save Rule', exact: true }).click();
@@ -827,4 +865,346 @@ test('external Console keeps the device dashboard without central requests or na
     assert.equal(state.requests.some(request => request.path.startsWith('/networks')), false);
     assert.equal(await page.locator('a[href*="/networks"]').count(), 0);
     assert.equal(await page.locator('.p-message-warn').count(), 0);
+});
+
+test('SSE workspace stream updates live indicator and skips REST polling', async t => {
+    const { page, state } = await open(t, '/h', {}, state => {
+        const snapshot = {
+            machines: state.machines,
+            summary: { device_count: state.machines.length },
+            networks: state.networks,
+            blocked: [],
+        };
+        state.sseBody = `event: snapshot\ndata: ${JSON.stringify(snapshot)}\n\n`;
+    });
+    await page.waitForFunction(() => document.querySelectorAll('.summary-value')[2]?.textContent.trim() === '3');
+    await page.locator('.live-status-pill').getByText(/Live|Reconnecting/).waitFor();
+    const restCountAfterLoad = state.requests.filter(r => r.path === '/machines' || r.path === '/networks').length;
+    assert.equal(restCountAfterLoad, 0);
+    await delay(2200);
+    assert.equal(state.requests.filter(r => r.path === '/machines' || r.path === '/networks').length, 0);
+});
+
+test('enrollment panel preserves wss path, shows QR, secure-mode CLI and Linux installer', async t => {
+    const { page } = await open(t, '/h', {}, state => {
+        state.configServerHost = 'wss://et.heue.top/ws/gate-token';
+    });
+    await page.getByRole('button', { name: 'Device Enrollment', exact: true }).click();
+    await page.locator('.enroll-panel img[src^="data:image/svg+xml"]').waitFor();
+    await page.getByText('wss://et.heue.top/ws/gate-token/test-user', { exact: true }).waitFor();
+    await page.getByText('easytier-core --config-server wss://et.heue.top/ws/gate-token/test-user --secure-mode true', { exact: true }).waitFor();
+    const linuxCode = page.locator('.enroll-code').nth(2);
+    await linuxCode.waitFor();
+    const linuxText = (await linuxCode.textContent()) ?? '';
+    assert.match(linuxText, /install-linux\.sh \| sudo bash -s -- --version latest --web-url wss:\/\/et\.heue\.top\/ws\/gate-token\/test-user$/);
+    assert.equal(linuxText.includes('--config-server'), false);
+    assert.equal(linuxText.includes('--secure-mode'), false);
+});
+
+test('SSE terminal CLOSED disposes dead stream and falls back to REST polling', async t => {
+    const { page, state } = await open(t, '/h', {}, state => {
+        const initialSnapshot = {
+            machines: state.machines,
+            summary: { device_count: state.machines.length },
+            networks: state.networks,
+            blocked: [],
+        };
+        state.initScript = () => {
+            const instances = [];
+            window.__fakeSse = { instances };
+            class FakeEventSource extends EventTarget {
+                static CONNECTING = 0;
+                static OPEN = 1;
+                static CLOSED = 2;
+                CONNECTING = 0;
+                OPEN = 1;
+                CLOSED = 2;
+                constructor(url) {
+                    super();
+                    this.url = url;
+                    this.readyState = 0;
+                    this.closeCalls = 0;
+                    instances.push(this);
+                }
+                close() {
+                    this.closeCalls++;
+                    this.readyState = 2;
+                }
+            }
+            window.EventSource = FakeEventSource;
+        };
+        state.__initialSnapshot = initialSnapshot;
+    });
+
+    await page.evaluate((snapshot) => {
+        const es = window.__fakeSse.instances[0];
+        es.readyState = 1;
+        es.dispatchEvent(new Event('open'));
+        es.dispatchEvent(new MessageEvent('snapshot', { data: JSON.stringify(snapshot) }));
+    }, state.__initialSnapshot);
+
+    await page.waitForFunction(() => document.querySelectorAll('.summary-value')[2]?.textContent.trim() === '3');
+    await page.locator('.live-status-pill').getByText('Live', { exact: true }).waitFor();
+    assert.equal(state.requests.filter(r => r.path === '/machines' || r.path === '/networks').length, 0);
+
+    // Transient error while CONNECTING keeps native reconnect without REST fallback.
+    await page.evaluate(() => {
+        const es = window.__fakeSse.instances[0];
+        es.readyState = 0;
+        es.dispatchEvent(new Event('error'));
+    });
+    await page.locator('.live-status-pill').getByText('Reconnecting', { exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => window.__fakeSse.instances[0].closeCalls), 0);
+    assert.equal(state.requests.filter(r => r.path === '/machines' || r.path === '/networks').length, 0);
+
+    // Terminal CLOSED (e.g. HTTP 401/403) disposes EventSource and switches to REST polling.
+    state.machines.push({
+        client_url: 'udp://198.51.100.9:22020',
+        info: {
+            machine_id: uuid(99),
+            hostname: 'Fallback node',
+            easytier_version: '2.4.5',
+            running_network_instances: [uuid(100)],
+            report_time: '2026-09-13 12:05:00',
+        },
+        location: { country: 'Netherlands', region: '', city: 'Amsterdam' },
+        networks: [],
+    });
+    state.networks.push({
+        network_id: 'network-fallback',
+        display_name: 'Fallback network',
+        network_name: 'team-fallback',
+        networking_method: 'Manual',
+        online_member_count: 1,
+        member_count: 1,
+        network_secret: 'fallback-secret',
+        peer_urls: ['tcp://192.0.2.1:11010'],
+    });
+    await page.evaluate(() => {
+        const es = window.__fakeSse.instances[0];
+        es.readyState = 2;
+        es.dispatchEvent(new Event('error'));
+    });
+
+    await page.locator('.live-status-pill').getByText('Auto Sync', { exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => window.__fakeSse.instances[0].closeCalls), 1);
+    await page.waitForFunction(() => {
+        const values = [...document.querySelectorAll('.summary-value')].map(el => el.textContent.trim());
+        return values[0] === '7' && values[2] === '4';
+    });
+    assert.ok(state.requests.some(r => r.path === '/machines'));
+    assert.ok(state.requests.some(r => r.path === '/networks'));
+});
+
+test('changing password closes live SSE, clears session and redirects to login', async t => {
+    const { page, state } = await open(t, '/h', {}, state => {
+        state.initScript = () => {
+            const instances = [];
+            window.__fakeSse = { instances };
+            class FakeEventSource extends EventTarget {
+                static CONNECTING = 0;
+                static OPEN = 1;
+                static CLOSED = 2;
+                CONNECTING = 0;
+                OPEN = 1;
+                CLOSED = 2;
+                constructor(url) {
+                    super();
+                    this.url = url;
+                    this.readyState = 1;
+                    this.closeCalls = 0;
+                    instances.push(this);
+                    queueMicrotask(() => this.dispatchEvent(new Event('open')));
+                }
+                close() {
+                    this.closeCalls++;
+                    this.readyState = 2;
+                }
+            }
+            window.EventSource = FakeEventSource;
+        };
+    });
+
+    await page.locator('.live-status-pill').getByText('Live', { exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Account', exact: true }).click();
+    await page.getByText('Change Password', { exact: true }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.waitFor();
+    await dialog.getByPlaceholder('New Password').fill('brand-new-secret');
+    await dialog.getByRole('button', { name: 'Ok', exact: true }).click();
+
+    await page.waitForURL('**/#/auth');
+    await page.getByRole('heading', { name: 'Login' }).waitFor();
+    assert.equal(state.writes.some(w => w.method === 'PUT' && w.path === '/auth/password'), true);
+    assert.ok((await page.evaluate(() => window.__fakeSse.instances[0].closeCalls)) >= 1);
+    const machineCallsAtRedirect = state.requests.filter(r => r.path === '/machines').length;
+    await delay(2200);
+    assert.equal(state.requests.filter(r => r.path === '/machines').length, machineCallsAtRedirect);
+});
+
+test('public downloads page renders manifest, APK QR, Linux installer and unavailable fallback', async t => {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 960 } });
+    t.after(() => context.close());
+    await context.addInitScript(() => localStorage.setItem('lang', 'en'));
+    const page = await context.newPage();
+    page.setDefaultTimeout(10000);
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    t.after(() => assert.deepEqual(errors, [], 'no uncaught browser errors'));
+    let manifestOk = true;
+    await page.route('**/api_meta.js', route => route.fulfill({ contentType: 'text/javascript', body: 'window.apiMeta = { api_host: "" };' }));
+    await page.route('**/api/v1/**', async route => {
+        const path = new URL(route.request().url()).pathname.replace('/api/v1', '');
+        if (path === '/public-info') return route.fulfill({ json: { version: '2.4.5', registration_enabled: true, oidc_enabled: false, downloads_base_url: '/releases' } });
+        if (path === '/auth/check_login_status') return route.fulfill({ status: 401, json: { error: 'Unauthorized' } });
+        return route.fulfill({ json: {} });
+    });
+    await page.route('**/releases/manifest.json', route => {
+        if (!manifestOk) return route.fulfill({ status: 404, body: 'Not Found' });
+        return route.fulfill({
+            json: {
+                schema_version: 1,
+                version: '2.4.5-seyu',
+                tag: 'v2.4.5-seyu',
+                built_at: '2026-12-12T00:00:00Z',
+                commit: 'abcdef12',
+                install_script: { linux: '/releases/scripts/install-linux.sh' },
+                artifacts: [
+                    { id: 'windows-x64-gui', platform: 'windows', arch: 'x64', kind: 'gui', recommended: true, filename: 'easytier-gui-2.4.5-setup.exe', path: 'v2.4.5/easytier-gui-2.4.5-setup.exe', size: 24500000, sha256: 'a'.repeat(64) },
+                    { id: 'windows-x64-cli', platform: 'windows', arch: 'x64', kind: 'cli', recommended: false, filename: 'easytier-windows-x64.zip', path: 'v2.4.5/easytier-windows-x64.zip', size: 11200000, sha256: 'b'.repeat(64) },
+                    { id: 'android-arm64-apk', platform: 'android', arch: 'arm64', kind: 'apk', recommended: true, filename: 'easytier-android-arm64.apk', path: 'v2.4.5/easytier-android-arm64.apk', size: 18900000, sha256: 'c'.repeat(64) },
+                    { id: 'linux-x64-cli', platform: 'linux', arch: 'x64', kind: 'cli', recommended: true, filename: 'easytier-linux-x64.tar.gz', path: 'v2.4.5/easytier-linux-x64.tar.gz', size: 9800000, sha256: 'd'.repeat(64) },
+                ],
+            },
+        });
+    });
+
+    await page.goto(`${base}/#/downloads`);
+    await page.getByRole('heading', { name: 'Client Downloads' }).waitFor();
+    await page.getByText('Version 2.4.5-seyu', { exact: true }).waitFor();
+    await page.locator('.downloads-apk-qr img[src^="data:image/svg+xml"]').waitFor();
+    await page.getByText(/install-linux\.sh \| sudo bash -s -- --version v2\.4\.5-seyu$/).waitFor();
+    await page.getByRole('button', { name: 'Back to Login' }).waitFor();
+    for (const width of [1440, 390]) {
+        await page.setViewportSize({ width, height: 960 });
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), `downloads ${width} must not overflow`);
+    }
+
+    manifestOk = false;
+    await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+    await page.getByRole('heading', { name: 'Release manifest is currently unavailable.' }).waitFor();
+    assert.equal(await page.locator('a[href="/releases/"]').count(), 1);
+});
+
+test('login hides register when registration is disabled and links to public downloads', async t => {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    t.after(() => context.close());
+    await context.addInitScript(() => localStorage.setItem('lang', 'en'));
+    const page = await context.newPage();
+    page.setDefaultTimeout(10000);
+    await page.route('**/api_meta.js', route => route.fulfill({ contentType: 'text/javascript', body: 'window.apiMeta = { api_host: "" };' }));
+    await page.route('**/api/v1/**', async route => {
+        const path = new URL(route.request().url()).pathname.replace('/api/v1', '');
+        if (path === '/public-info') return route.fulfill({ json: { version: '2.4.5', registration_enabled: false, oidc_enabled: false, downloads_base_url: '/releases' } });
+        if (path === '/auth/check_login_status') return route.fulfill({ json: { logged_in: false } });
+        return route.fulfill({ json: {} });
+    });
+
+    await page.goto(`${base}/#/auth`);
+    await page.getByRole('heading', { name: 'Login' }).waitFor();
+    await page.waitForTimeout(200);
+    assert.equal(await page.getByRole('button', { name: 'Register', exact: true }).count(), 0);
+    await page.locator('.auth-downloads-card').click();
+    await page.waitForURL('**/#/downloads');
+
+    await page.goto(`${base}/#/auth/register`);
+    await page.getByText('Self-registration is disabled on this console. Contact your administrator for an account.').waitFor();
+});
+
+test('node config export opens ShareConfigDialog to create and revoke a share ticket', async t => {
+    const { page, state } = await open(t, `/h/networks/${id(100)}`, {}, state => { state.networks[0].network_id = id(100); });
+    await page.getByRole('button', { name: 'Node Detail', exact: true }).click();
+    const drawer = page.locator('.console-node-drawer');
+    await drawer.getByRole('tab', { name: 'Settings & actions', exact: true }).click();
+    await drawer.getByText('Log Level', { exact: true }).waitFor();
+    await drawer.getByRole('button', { name: 'Export Config' }).click();
+    const exportDialog = page.getByRole('dialog').filter({ hasText: '[instance]' });
+    await exportDialog.waitFor();
+    await exportDialog.getByRole('button', { name: 'Share QR', exact: true }).click();
+    const shareDialog = page.getByRole('dialog').filter({ hasText: 'Share Configuration QR' });
+    await shareDialog.waitFor();
+    await shareDialog.locator('img[src^="data:image/svg+xml"]').waitFor();
+    assert.equal(state.writes.some(w => w.method === 'POST' && w.path === '/shares'), true);
+    await shareDialog.getByRole('button', { name: 'Revoke Share', exact: true }).click();
+    await shareDialog.getByText('This share code has been revoked and can no longer be redeemed.', { exact: true }).waitFor();
+    assert.equal(state.writes.some(w => w.method === 'DELETE' && w.path === '/shares/sh-1'), true);
+});
+
+test('network detail coalesces SSE invalidation arriving during an in-flight load', async t => {
+    let firstMembersStarted;
+    let releaseFirstMembers;
+    const firstMembersArrived = new Promise(resolve => { firstMembersStarted = resolve; });
+    const firstMembersGate = new Promise(resolve => { releaseFirstMembers = resolve; });
+    let memberCalls = 0;
+    let updatedMembers;
+
+    const { page, state } = await open(t, '/h/networks/network-0', {}, state => {
+        updatedMembers = structuredClone(state.members);
+        updatedMembers[0].hostname_override = 'Coalesced Hostname';
+        state.initScript = () => {
+            const instances = [];
+            window.__fakeSse = { instances };
+            class FakeEventSource extends EventTarget {
+                static CONNECTING = 0;
+                static OPEN = 1;
+                static CLOSED = 2;
+                CONNECTING = 0;
+                OPEN = 1;
+                CLOSED = 2;
+                constructor(url) {
+                    super();
+                    this.url = url;
+                    this.readyState = 0;
+                    instances.push(this);
+                }
+                close() {
+                    this.readyState = 2;
+                }
+            }
+            window.EventSource = FakeEventSource;
+        };
+        state.beforeRoute = async (path, method) => {
+            if (method === 'GET' && path === '/networks/network-0/members') {
+                memberCalls++;
+                if (memberCalls === 1) {
+                    firstMembersStarted();
+                    await firstMembersGate;
+                } else {
+                    state.members = updatedMembers;
+                }
+            }
+        };
+    });
+
+    await firstMembersArrived;
+    const snapshot = {
+        machines: state.machines,
+        summary: { device_count: state.machines.length },
+        networks: state.networks,
+        blocked: [],
+    };
+    // Simulate a detail-only change (hostname_override) arriving via SSE while initial loadAll is in flight.
+    await page.evaluate(({ snapshot, networks }) => {
+        const es = window.__fakeSse.instances[0];
+        es.readyState = 1;
+        es.dispatchEvent(new Event('open'));
+        es.dispatchEvent(new MessageEvent('snapshot', { data: JSON.stringify(snapshot) }));
+        es.dispatchEvent(new MessageEvent('networks', { data: JSON.stringify({ networks }) }));
+    }, { snapshot, networks: state.networks });
+
+    // Release the stale first response; the coalesced second load observes updatedMembers.
+    releaseFirstMembers();
+
+    await page.locator('.preview-name', { hasText: 'Coalesced Hostname' }).waitFor();
+    assert.ok(memberCalls >= 2, `expected coalesced reload after in-flight request, got ${memberCalls}`);
 });

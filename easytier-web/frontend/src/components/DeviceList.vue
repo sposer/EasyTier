@@ -1,13 +1,14 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { Button, Checkbox, Column, DataTable, Dialog, Drawer, InputText, SelectButton, Skeleton, useToast } from 'primevue';
 import Tooltip from 'primevue/tooltip';
 import { useRoute, useRouter } from 'vue-router';
 import { Utils } from 'easytier-frontend-lib';
 import DeviceDetails from './DeviceDetails.vue';
+import EnrollPanel from './EnrollPanel.vue';
 import { useI18n } from 'vue-i18n'
 import ApiClient from '../modules/api';
-import { enrollCommand as buildEnrollCommand } from '../modules/enroll';
+import { useLiveStore } from '../modules/live-store';
 
 const { t } = useI18n()
 
@@ -23,12 +24,12 @@ const api = props.api;
 const route = useRoute();
 const router = useRouter();
 const toast = useToast();
+const liveStore = useLiveStore();
 
-const deviceList = ref<Array<Utils.DeviceInfo> | undefined>(undefined);
+const deviceList = computed<Array<Utils.DeviceInfo> | undefined>(() => liveStore?.devices.value);
 const search = ref('');
-const loadError = ref(false);
-const refreshing = ref(false);
-let requestInFlight = false;
+const loadError = computed(() => liveStore?.devicesError.value ?? false);
+const refreshing = computed(() => liveStore?.refreshing.value ?? false);
 const expandedRows = ref({});
 
 // 桌面端可在表格与卡片视图之间切换，选择持久化；移动端始终使用紧凑列表
@@ -41,53 +42,13 @@ const viewModeLabel = (value: string) => t(value === 'card' ? 'web.console.view_
 watch(viewMode, (mode) => localStorage.setItem('deviceList.viewMode', mode));
 
 // Zero-device state is where users look for "how do I add one": surface
-// the enrollment command right there.
-const enrollInfo = ref<Awaited<ReturnType<ApiClient['get_console_info']>> | null>(null);
-const enrollCommand = computed(() => enrollInfo.value ? buildEnrollCommand(enrollInfo.value) : '');
-
-const copyEnrollCommand = async () => {
-    try {
-        await navigator.clipboard.writeText(enrollCommand.value);
-        toast.add({ severity: 'success', summary: t('web.common.confirm'), life: 1500 });
-    } catch (e) {
-        console.error(e);
-    }
-};
+// the enrollment QR and commands right there.
+const enrollInfo = computed(() => liveStore?.consoleInfo.value ?? null);
+const downloadsBaseUrl = computed(() => liveStore?.publicInfo.value?.downloads_base_url ?? null);
 
 const loadDevices = async (manual = false) => {
-    // A manual refresh can show progress for an already running background request.
-    if (manual) refreshing.value = true;
-    if (requestInFlight) return;
-    requestInFlight = true;
-    try {
-        const resp = await api?.list_machines();
-        deviceList.value = (resp || []).map(Utils.buildDeviceInfo);
-        loadError.value = false;
-    } catch (e) {
-        loadError.value = true;
-        console.error(e);
-    } finally {
-        requestInFlight = false;
-        refreshing.value = false;
-    }
+    await liveStore?.refreshDevices(manual);
 };
-
-const periodFunc = new Utils.PeriodicTask(async () => {
-    try {
-        await loadDevices();
-    } catch (e) {
-        console.error(e);
-    }
-}, 1000);
-
-onMounted(() => {
-    periodFunc.start();
-    api?.get_console_info().then(info => { enrollInfo.value = info; }).catch(() => {});
-});
-
-onUnmounted(() => {
-    periodFunc.stop();
-});
 
 const selectedDeviceId = computed<string | undefined>(() => route.params.deviceId as string);
 
@@ -166,7 +127,10 @@ const confirmDeleteDevice = async () => {
     try {
         await api?.delete_machine(deleteTarget.value.machine_id, deleteAlsoBlock.value);
         deleteVisible.value = false;
-        await loadDevices();
+        await Promise.all([
+            loadDevices(),
+            ...(deleteAlsoBlock.value ? [liveStore?.refreshBlocked()] : []),
+        ]);
     } catch (e: any) {
         toast.add({ severity: 'error', summary: t('web.console.delete_device'), detail: e?.response?.data?.message ?? String(e), life: 5000 });
     } finally {
@@ -229,10 +193,12 @@ const locationText = (device: Utils.DeviceInfo) => {
                 <i class="pi pi-server" aria-hidden="true"></i>
                 <h2>{{ search ? t('web.console.no_results') : t('web.console.devices_empty') }}</h2>
                 <p v-if="!search">{{ t('web.console.devices_empty_hint') }}</p>
-                <div v-if="!search && enrollCommand" class="flex items-center gap-2 justify-center mt-2 flex-wrap">
-                    <code class="mono-value p-2 rounded" style="background: var(--console-ground); word-break: break-all">{{ enrollCommand }}</code>
-                    <Button icon="pi pi-copy" severity="secondary" outlined size="small"
-                        :aria-label="t('web.console.enroll_copy')" @click="copyEnrollCommand" />
+                <div v-if="!search && enrollInfo" class="enroll-empty-container">
+                    <EnrollPanel
+                        :console-info="enrollInfo"
+                        :downloads-base-url="downloadsBaseUrl"
+                        compact
+                    />
                 </div>
             </div>
             <template v-else>

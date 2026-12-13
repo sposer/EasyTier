@@ -315,14 +315,21 @@ watch(() => props.curNetworkInst?.instance_id, async (instanceId, _, onCleanup) 
     active = false
     clearTimeout(refreshTimer)
   })
+  const isRemoteSse = typeof props.api.subscribe_machine_events === 'function'
   const refresh = async () => {
+    let ok = false
     try {
       const config = await props.api.get_network_config(instanceId)
-      if (active) networkConfig.value = config
+      if (active) {
+        networkConfig.value = config
+        ok = true
+      }
     } catch (error) {
       console.error('Failed to load WireGuard settings', error)
     } finally {
-      if (active) refreshTimer = setTimeout(refresh, 10_000)
+      if (active && (!isRemoteSse || !ok)) {
+        refreshTimer = setTimeout(refresh, 10_000)
+      }
     }
   }
   await refresh()

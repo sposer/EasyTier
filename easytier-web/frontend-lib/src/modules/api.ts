@@ -53,6 +53,44 @@ export interface GetNetworkMetasResponse {
     metas: Record<string, NetworkMeta>;
 }
 
+export type ShareKind = 'config' | 'enroll';
+
+export interface CreateShareRequest {
+    kind: ShareKind;
+    name?: string;
+    toml_config?: string;
+    config_server_url?: string;
+    secure_mode?: boolean;
+    ttl_seconds?: number;
+    max_uses?: number;
+}
+
+export interface ShareSummary {
+    code: string;
+    kind: ShareKind;
+    name?: string | null;
+    expires_at: string;
+    max_uses: number;
+    remaining_uses: number;
+}
+
+export interface MachineStreamError {
+    message: string;
+    offline: boolean;
+}
+
+export interface EventStreamErrorInfo {
+    closed: boolean;
+}
+
+export interface MachineEventHandlers {
+    onInstances?: (resp: ListNetworkInstanceIdResponse) => void;
+    onNetworkInfo?: (resp: CollectNetworkInfoResponse) => void;
+    onStreamError?: (err: MachineStreamError) => void;
+    onOpen?: () => void;
+    onError?: (err?: Event, info?: EventStreamErrorInfo) => void;
+}
+
 export interface RemoteClient {
     validate_config(config: NetworkConfig): Promise<ValidateConfigResponse>;
     run_network(config: NetworkConfig, save: boolean): Promise<undefined>;
@@ -69,4 +107,8 @@ export interface RemoteClient {
     generate_config(config: NetworkConfig): Promise<GenerateConfigResponse>;
     parse_config(toml_config: string): Promise<ParseConfigResponse>;
     get_network_metas(instance_ids: string[]): Promise<GetNetworkMetasResponse>;
+    subscribe_machine_events?(instId: string | undefined, handlers: MachineEventHandlers): () => void;
+    create_share?(req: CreateShareRequest): Promise<ShareSummary>;
+    revoke_share?(code: string): Promise<void>;
+    share_base_url?(): string;
 }

@@ -1,17 +1,40 @@
 <script lang="ts" setup>
 import { computed, inject, ref } from 'vue';
-import { Card, Password, Button } from 'primevue';
+import { Card, Password, Button, useToast } from 'primevue';
+import { useRouter } from 'vue-router';
 import ApiClient from '../modules/api';
 
 const dialogRef = inject<any>('dialogRef');
+const router = useRouter();
+const toast = useToast();
 
 const api = computed<ApiClient>(() => dialogRef.value.data.api);
+const onPasswordChanged = computed<(() => void) | undefined>(() => dialogRef.value.data?.onPasswordChanged);
 
 const password = ref('');
+const submitting = ref(false);
 
 const changePassword = async () => {
-    await api.value.change_password(password.value);
-    dialogRef.value.close();
+    if (!password.value || submitting.value) return;
+    submitting.value = true;
+    try {
+        await api.value.change_password(password.value);
+        dialogRef.value.close({ changed: true });
+        if (onPasswordChanged.value) {
+            onPasswordChanged.value();
+        } else {
+            router.push({ name: 'login' });
+        }
+    } catch (e: any) {
+        toast.add({
+            severity: 'error',
+            summary: 'Change Password',
+            detail: e?.response?.data?.message ?? String(e),
+            life: 4000,
+        });
+    } finally {
+        submitting.value = false;
+    }
 }
 </script>
 
@@ -23,10 +46,10 @@ const changePassword = async () => {
                 </h2>
             </template>
             <template #content>
-                <div class="flex flex-col space-y-4">
-                    <Password v-model="password" placeholder="New Password" :feedback="false" toggleMask />
-                    <Button @click="changePassword" label="Ok" />
-                </div>
+                <form @submit.prevent="changePassword" class="flex flex-col space-y-4">
+                    <Password v-model="password" placeholder="New Password" :feedback="false" toggleMask fluid inputClass="w-full" />
+                    <Button type="submit" label="Ok" :loading="submitting" :disabled="!password" />
+                </form>
             </template>
         </Card>
     </div>

@@ -6,6 +6,7 @@ import * as Api from '../modules/api';
 import * as Utils from '../modules/utils';
 import * as NetworkTypes from '../types/network';
 import { type MenuItem } from 'primevue/menuitem';
+import ShareConfigDialog from './ShareConfigDialog.vue';
 
 const { t } = useI18n()
 
@@ -29,6 +30,9 @@ const configFile = ref();
 const curNetworkInfo = ref<NetworkTypes.NetworkInstance | null>(null);
 
 const showConfigEditDialog = ref(false);
+const showShareDialog = ref(false);
+const shareTomlConfig = ref('');
+const shareConfigName = ref('');
 const isEditingNetwork = ref(false); // Flag to indicate if we're in network editing mode
 const currentNetworkConfig = ref<NetworkTypes.NetworkConfig | undefined>(undefined);
 
@@ -120,8 +124,10 @@ const selectedInstanceId = computed({
 watch(selectedInstanceId, async (newVal, oldVal) => {
     if (newVal?.uuid !== oldVal?.uuid && (networkIsDisabled.value || isEditingNetwork.value)) {
         await loadCurrentNetworkConfig();
-    } else {
+    } else if (!sseActive) {
         await loadCurrentNetworkInfo();
+    } else if (newVal?.uuid !== curNetworkInfo.value?.instance_id) {
+        curNetworkInfo.value = null;
     }
 
     if (newVal?.uuid && !networkMetaCache.value[newVal.uuid]) {
@@ -305,6 +311,10 @@ const loadCurrentNetworkInfo = async () => {
         return;
     }
 
+    applyNetworkInfo(selected, network_info);
+}
+
+const applyNetworkInfo = (selected: string, network_info: NetworkTypes.NetworkInstanceRunningInfo | undefined) => {
     if (!network_info) {
         curNetworkInfo.value = {
             instance_id: selected,
@@ -322,23 +332,51 @@ const loadCurrentNetworkInfo = async () => {
     } as NetworkTypes.NetworkInstance;
 }
 
-const exportConfig = async () => {
+const generateCurrentToml = async (): Promise<{ toml: string; name: string } | undefined> => {
     if (!instanceId.value) {
         toast.add({ severity: 'error', summary: 'Error', detail: 'No network instance selected', life: 2000 });
-        return;
+        return undefined;
     }
 
+    const { instance_id, ...networkConfig } = await props.api.get_network_config(instanceId.value!);
+    let { toml_config: tomlConfig, error } = await props.api.generate_config(networkConfig as NetworkTypes.NetworkConfig);
+    if (error) {
+        throw { response: { data: error } };
+    }
+    const name = currentNetworkMeta.value?.network_name || (networkConfig as NetworkTypes.NetworkConfig).network_name || instanceId.value;
+    return { toml: tomlConfig ?? '', name };
+}
+
+const exportConfig = async () => {
     try {
-        const { instance_id, ...networkConfig } = await props.api.get_network_config(instanceId.value!);
-        let { toml_config: tomlConfig, error } = await props.api.generate_config(networkConfig as NetworkTypes.NetworkConfig);
-        if (error) {
-            throw { response: { data: error } };
-        }
-        exportTomlFile(tomlConfig ?? '', instanceId.value + '.toml');
+        const result = await generateCurrentToml();
+        if (!result || !instanceId.value) return;
+        exportTomlFile(result.toml, instanceId.value + '.toml');
     } catch (e: any) {
         console.error(e);
-        toast.add({ severity: 'error', summary: 'Error', detail: 'Failed to export network config, error: ' + JSON.stringify(e.response.data), life: 2000 });
+        toast.add({ severity: 'error', summary: 'Error', detail: 'Failed to export network config, error: ' + JSON.stringify(e?.response?.data ?? e), life: 2000 });
         return;
+    }
+}
+
+const shareCreateFn = computed(() => props.api.create_share
+    ? (req: Api.CreateShareRequest) => props.api.create_share!(req)
+    : undefined);
+const shareRevokeFn = computed(() => props.api.revoke_share
+    ? (code: string) => props.api.revoke_share!(code)
+    : undefined);
+const shareBaseUrl = computed(() => props.api.share_base_url?.() ?? '');
+
+const shareNetworkQr = async () => {
+    try {
+        const result = await generateCurrentToml();
+        if (!result) return;
+        shareTomlConfig.value = result.toml;
+        shareConfigName.value = result.name;
+        showShareDialog.value = true;
+    } catch (e: any) {
+        console.error(e);
+        toast.add({ severity: 'error', summary: 'Error', detail: 'Failed to share network config, error: ' + JSON.stringify(e?.response?.data ?? e), life: 2000 });
     }
 }
 
@@ -424,6 +462,11 @@ const actionMenu: Ref<MenuItem[]> = ref([
         command: () => editNetwork()
     },
     {
+        label: () => t('web.device_management.share_qr'),
+        icon: 'pi pi-qrcode',
+        command: () => shareNetworkQr()
+    },
+    {
         label: () => t('web.device_management.export_config'),
         icon: 'pi pi-download',
         command: () => exportConfig()
@@ -437,26 +480,136 @@ const actionMenu: Ref<MenuItem[]> = ref([
     }
 ]);
 
-let periodFunc = new Utils.PeriodicTask(async () => {
+let sseUnsubscribe: (() => void) | null = null;
+let sseActive = false;
+const sseFallbackToPolling = ref(false);
+let mounted = false;
+
+const sseTargetInstId = computed(() => {
+    if (isEditingNetwork.value || networkIsDisabled.value) {
+        return undefined;
+    }
+    return instanceId.value || undefined;
+});
+
+let periodFunc: Utils.PeriodicTask | null = null;
+const startLocalPolling = () => {
+    if (periodFunc) return;
+    periodFunc = new Utils.PeriodicTask(async () => {
+        if (props.pauseAutoRefresh) {
+            return;
+        }
+        try {
+            await Promise.all([loadNetworkInstanceIds(), loadCurrentNetworkInfo()]);
+        } catch (e) {
+            console.debug(e);
+        }
+    }, 1000);
+    periodFunc.start();
+};
+
+const stopLocalPolling = () => {
+    if (periodFunc) {
+        periodFunc.stop();
+        periodFunc = null;
+    }
+};
+
+const stopSse = () => {
+    if (sseUnsubscribe) {
+        sseUnsubscribe();
+        sseUnsubscribe = null;
+    }
+    sseActive = false;
+};
+
+const syncTransport = () => {
+    if (!mounted) return;
+    stopSse();
+
     if (props.pauseAutoRefresh) {
+        stopLocalPolling();
         return;
     }
-    try {
-        await Promise.all([loadNetworkInstanceIds(), loadCurrentNetworkInfo()]);
-    } catch (e) {
-        console.debug(e);
-    }
-}, 1000);
 
-onMounted(async () => {
-    periodFunc.start();
+    const subscribe = props.api.subscribe_machine_events;
+    if (!subscribe || sseFallbackToPolling.value) {
+        startLocalPolling();
+        return;
+    }
+
+    stopLocalPolling();
+    let everOpened = false;
+    const targetInstId = sseTargetInstId.value;
+    sseActive = true;
+    sseUnsubscribe = subscribe.call(props.api, targetInstId, {
+        onOpen: () => {
+            everOpened = true;
+        },
+        onInstances: (resp) => {
+            everOpened = true;
+            listInstanceIdResponse.value = resp;
+            updateInstanceList();
+            const currentId = instanceId.value;
+            if (currentId && !networkMetaCache.value[currentId]) {
+                void loadNetworkMetas([currentId]);
+            }
+        },
+        onNetworkInfo: (resp) => {
+            everOpened = true;
+            const activeId = selectedInstanceId.value?.uuid ?? targetInstId;
+            if (!activeId || !needShowNetworkStatus.value) {
+                return;
+            }
+            applyNetworkInfo(activeId, resp.info?.map?.[activeId]);
+        },
+        onStreamError: (err) => {
+            everOpened = true;
+            const activeId = selectedInstanceId.value?.uuid ?? targetInstId;
+            if (!activeId || !needShowNetworkStatus.value) {
+                return;
+            }
+            curNetworkInfo.value = {
+                instance_id: activeId,
+                running: false,
+                error_msg: err.message || t('web.device_management.network_info_unavailable'),
+            } as NetworkTypes.NetworkInstance;
+        },
+        onError: (_err, info) => {
+            // If SSE failed before opening (e.g. non-SSE server or mock harness)
+            // or reached terminal EventSource.CLOSED after opening (e.g. 401/403
+            // session expiry), dispose the dead stream and degrade to REST polling
+            // so authenticated requests refresh state or trigger auth redirect.
+            if (!everOpened || info?.closed === true) {
+                stopSse();
+                sseFallbackToPolling.value = true;
+                startLocalPolling();
+            }
+        },
+    });
+};
+
+watch(() => props.api, () => {
+    sseFallbackToPolling.value = false;
+    syncTransport();
+});
+
+watch([sseTargetInstId, () => props.pauseAutoRefresh], () => {
+    syncTransport();
+});
+
+onMounted(() => {
+    mounted = true;
+    syncTransport();
 
     // 添加屏幕尺寸监听
     window.addEventListener('resize', updateScreenWidth);
 });
 
 onUnmounted(() => {
-    periodFunc.stop();
+    mounted = false;
+    stopSse();
+    stopLocalPolling();
 
     // 移除屏幕尺寸监听
     window.removeEventListener('resize', updateScreenWidth);
@@ -544,6 +697,13 @@ onUnmounted(() => {
                         :tooltip="screenWidth <= 640 ? t('web.device_management.cancel_edit') : undefined"
                         tooltipOptions="{ position: 'bottom' }" severity="secondary" />
 
+                    <!-- Share QR quick button -->
+                    <Button v-if="!isEditingNetwork && selectedInstanceId" icon="pi pi-qrcode"
+                        class="p-button-rounded flex items-center justify-center" severity="secondary" outlined
+                        style="width: 3rem !important; height: 3rem !important; font-size: 1.15rem"
+                        @click="shareNetworkQr" :aria-label="t('web.device_management.share_qr')"
+                        v-tooltip.bottom="t('web.device_management.share_qr')" />
+
                     <!-- More actions menu -->
                     <Menu ref="menuRef" :model="actionMenu" :popup="true" />
                     <Button v-if="!isEditingNetwork && selectedInstanceId" icon="pi pi-ellipsis-v"
@@ -622,6 +782,10 @@ onUnmounted(() => {
 
         <ConfigEditDialog v-model:visible="showConfigEditDialog" :cur-network="currentNetworkConfig"
             :generate-config="generateConfig" :save-config="syncTomlConfig" />
+
+        <ShareConfigDialog v-model:visible="showShareDialog" :toml-config="shareTomlConfig"
+            :name="shareConfigName" :create-share="shareCreateFn" :revoke-share="shareRevokeFn"
+            :share-base-url="shareBaseUrl" />
     </div>
 </template>
 
