@@ -13,7 +13,9 @@ import { assertJoinable, buildJoinToml, JoinConfigError, sanitizeTomlForJoin } f
 const { t } = useI18n()
 
 const props = defineProps<{
-    api: Api.RemoteClient;
+    api: Api.RemoteClient & {
+        subscribe_network_started?: (handler: (id: string) => void) => () => void;
+    };
     newConfigGenerator?: () => NetworkTypes.NetworkConfig;
     pauseAutoRefresh?: boolean;
     linuxInstallScriptUrl?: string;
@@ -53,18 +55,38 @@ const isRunning = (instanceId: string) => {
 }
 
 const networkMetaCache = ref<Record<string, Api.NetworkMeta>>({});
-const loadNetworkMetas = async (instanceIds: string[]) => {
-    const missingIds = instanceIds.filter(id => !networkMetaCache.value[id]);
+const pendingMetas = new Map<string, symbol>();
+const loadNetworkMetas = async (instanceIds: string[], refresh = false) => {
+    const ids = instanceIds.filter(id => refresh || (!networkMetaCache.value[id] && !pendingMetas.has(id)));
+    if (!ids.length) return;
 
-    if (missingIds.length === 0) return;
-
+    const request = Symbol();
+    ids.forEach(id => pendingMetas.set(id, request));
     try {
-        const response = await props.api.get_network_metas(missingIds);
-        Object.assign(networkMetaCache.value, response.metas ?? {});
+        const { metas } = await props.api.get_network_metas(ids);
+        for (const id of ids) {
+            if (pendingMetas.get(id) === request && metas?.[id]) networkMetaCache.value[id] = metas[id];
+        }
     } catch (e) {
         console.error("Failed to load network metas", e);
+    } finally {
+        for (const id of ids) {
+            if (pendingMetas.get(id) === request) pendingMetas.delete(id);
+        }
     }
 };
+
+watch(() => props.api, (api, _, onCleanup) => {
+    const unsubscribe = api.subscribe_network_started?.(id => {
+        if (networkMetaCache.value[id] || pendingMetas.has(id) || id === instanceId.value) {
+            void loadNetworkMetas([id], true);
+        }
+    });
+    onCleanup(() => {
+        unsubscribe?.();
+        pendingMetas.clear();
+    });
+}, { immediate: true });
 const onLazyLoadNetworkMetas = async (event: VirtualScrollerLazyEvent) => {
     const instanceIds = instanceList.value
         .slice(event.first, event.last + 1)
@@ -89,36 +111,17 @@ const currentNetworkControl = {
     })
 }
 
-const instanceList = ref<Array<{ uuid: string; meta?: Api.NetworkMeta }>>([]);
-const updateInstanceList = () => {
-    let insts = new Set<string>();
-    let t = listInstanceIdResponse.value;
-    if (t) {
-        (t.running_inst_ids ?? []).forEach((u) => insts.add(Utils.UuidToStr(u)));
-        (t.disabled_inst_ids ?? []).forEach((u) => insts.add(Utils.UuidToStr(u)));
-    }
-
-    const newList = Array.from(insts).map((instance: string) => {
-        return {
-            uuid: instance,
-            meta: networkMetaCache.value[instance]
-        };
-    });
-
-    if (JSON.stringify(newList) !== JSON.stringify(instanceList.value)) {
-        instanceList.value = newList;
-    }
-}
-watch(listInstanceIdResponse, updateInstanceList, { deep: false });
-watch(networkMetaCache, updateInstanceList, { deep: true });
-watch(instanceList, async (newVal) => {
-    if (newVal) {
-        const instanceIds = new Set(newVal.map(item => item.uuid));
-        Object.keys(networkMetaCache.value).forEach(id => {
-            if (!instanceIds.has(id)) {
-                delete networkMetaCache.value[id];
-            }
-        });
+const instanceIds = computed(() => {
+    const list = listInstanceIdResponse.value;
+    return new Set([...(list?.running_inst_ids ?? []), ...(list?.disabled_inst_ids ?? [])].map(Utils.UuidToStr));
+});
+const instanceList = computed(() => Array.from(instanceIds.value, uuid => ({
+    uuid,
+    meta: networkMetaCache.value[uuid],
+})));
+watch(instanceIds, ids => {
+    for (const id of Object.keys(networkMetaCache.value)) {
+        if (!ids.has(id)) delete networkMetaCache.value[id];
     }
 });
 
@@ -131,17 +134,14 @@ const selectedInstanceId = computed({
         instanceId.value = value ? value.uuid : undefined;
     }
 });
-watch(selectedInstanceId, async (newVal, oldVal) => {
-    if (newVal?.uuid !== oldVal?.uuid && (networkIsDisabled.value || isEditingNetwork.value)) {
+watch(() => selectedInstanceId.value?.uuid, async id => {
+    if (id) void loadNetworkMetas([id]);
+    if (networkIsDisabled.value || isEditingNetwork.value) {
         await loadCurrentNetworkConfig();
     } else if (!sseActive) {
         await loadCurrentNetworkInfo();
-    } else if (newVal?.uuid !== curNetworkInfo.value?.instance_id) {
+    } else if (id !== curNetworkInfo.value?.instance_id) {
         curNetworkInfo.value = null;
-    }
-
-    if (newVal?.uuid && !networkMetaCache.value[newVal.uuid]) {
-        await loadNetworkMetas([newVal.uuid]);
     }
 });
 
@@ -241,8 +241,7 @@ const saveAndRunNewNetwork = async (config?: NetworkTypes.NetworkConfig) => {
             await props.api.run_network(cfg, currentNetworkControl.remoteSave.value);
         }
 
-        delete networkMetaCache.value[cfg.instance_id];
-        await loadNetworkMetas([cfg.instance_id]);
+        if (!props.api.subscribe_network_started) await loadNetworkMetas([cfg.instance_id], true);
 
         selectedInstanceId.value = { uuid: cfg.instance_id };
         await loadNetworkInstanceIds();
@@ -263,8 +262,7 @@ const saveNetworkConfig = async () => {
     }
     await props.api.save_config(currentNetworkConfig.value);
 
-    delete networkMetaCache.value[currentNetworkConfig.value.instance_id];
-    await loadNetworkMetas([currentNetworkConfig.value.instance_id]);
+    await loadNetworkMetas([currentNetworkConfig.value.instance_id], true);
 
     toast.add({ severity: 'success', summary: t("web.common.success"), detail: t("web.device_management.config_saved"), life: 2000 });
 }
@@ -587,11 +585,6 @@ const syncTransport = () => {
         onInstances: (resp) => {
             everOpened = true;
             listInstanceIdResponse.value = resp;
-            updateInstanceList();
-            const currentId = instanceId.value;
-            if (currentId && !networkMetaCache.value[currentId]) {
-                void loadNetworkMetas([currentId]);
-            }
         },
         onNetworkInfo: (resp) => {
             everOpened = true;

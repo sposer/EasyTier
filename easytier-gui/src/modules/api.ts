@@ -1,7 +1,13 @@
+import { createEventHook } from "@vueuse/core";
 import { type Api, type NetworkTypes } from "easytier-frontend-lib";
 import * as backend from "~/composables/backend";
 
+export const networkStarted = createEventHook<string>();
+
 export class GUIRemoteClient implements Api.RemoteClient {
+    subscribe_network_started(handler: (id: string) => void): () => void {
+        return networkStarted.on(handler).off;
+    }
     async validate_config(config: NetworkTypes.NetworkConfig): Promise<Api.ValidateConfigResponse> {
         return backend.validateConfig(config);
     }

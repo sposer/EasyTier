@@ -101,9 +101,10 @@ vi.mock('primevue', async () => {
 
   const MenuStub = defineComponent({
     name: 'Menu',
-    setup(_, { expose }) {
+    props: ['model'],
+    setup(props, { expose }) {
       expose({ toggle: vi.fn() })
-      return () => h('div', { 'data-stub': 'menu' })
+      return () => h('button', { 'data-stub': 'edit', onClick: props.model.find((item: { icon: string }) => item.icon === 'pi pi-pencil').command })
     },
   })
 
@@ -161,6 +162,55 @@ async function settleRemoteManagement() {
     await nextTick()
   }
 }
+
+describe('RemoteManagement metadata', () => {
+  it('refreshes a restarted UUID without reloading the editor or accepting late metadata', async () => {
+    let started!: (id: string) => void
+    const unsubscribe = vi.fn()
+    const metas = (network_name: string) => ({ metas: { [INSTANCE_ID]: { network_name, config_permission: 0 } } })
+    const api = {
+      subscribe_network_started(handler: typeof started) {
+        started = handler
+        return unsubscribe
+      },
+      list_network_instance_ids: vi.fn(async () => ({ running_inst_ids: [INSTANCE_UUID], disabled_inst_ids: [] })),
+      get_network_info: vi.fn(),
+      get_network_config: vi.fn(async () => makeFlagConfig()),
+      get_network_metas: vi.fn(async () => metas('original')),
+    }
+    const wrapper = mount(RemoteManagement, {
+      props: { api: api as unknown as import('../src/modules/api').RemoteClient, instanceId: INSTANCE_ID },
+      global: {
+        directives: { tooltip: () => {} },
+        stubs: { Config: { props: ['curNetwork'], template: '<input v-model="curNetwork.network_name" />' }, ConfigEditDialog: true, Status: true },
+      },
+    })
+    try {
+      await settleRemoteManagement()
+      const label = wrapper.get('[data-stub="select"]')
+      expect(label.text()).toContain('original')
+      await wrapper.get('[data-stub="edit"]').trigger('click')
+      await flushPromises()
+      const draft = wrapper.get('input:not([type="file"])')
+      await draft.setValue('unsaved')
+      let resolve!: (value: ReturnType<typeof metas>) => void
+      api.get_network_metas.mockImplementationOnce(() => new Promise(done => { resolve = done }))
+        .mockResolvedValueOnce(metas('latest'))
+      started(INSTANCE_ID)
+      started(INSTANCE_ID)
+      await flushPromises()
+      resolve(metas('obsolete'))
+      await flushPromises()
+      expect(label.text()).toContain('latest')
+      expect((draft.element as HTMLInputElement).value).toBe('unsaved')
+      expect(api.get_network_config).toHaveBeenCalledOnce()
+      expect(api.get_network_metas).toHaveBeenLastCalledWith([INSTANCE_ID])
+    } finally {
+      wrapper.unmount()
+    }
+    expect(unsubscribe).toHaveBeenCalledOnce()
+  })
+})
 
 describe('RemoteManagement config save', () => {
   it('saves the current network config without dropping boolean fields', async () => {
