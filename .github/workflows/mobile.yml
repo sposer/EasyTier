@@ -113,7 +113,45 @@ jobs:
           prefix-key: ""
           shared-key: mobile-${{ env.TARGET }}-${{ needs.pre_job.outputs.full_build }}
           cache-targets: "true"
+          cache-on-failure: "true"
           save-if: ${{ github.event_name != 'pull_request' }}
+
+      - name: Setup Gradle
+        if: needs.pre_job.outputs.full_build == 'true'
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Configure Gradle Maven Central mirror
+        if: needs.pre_job.outputs.full_build == 'true'
+        run: |
+          mkdir -p "$HOME/.gradle/init.d"
+          cat > "$HOME/.gradle/init.d/maven-central-mirror.gradle" <<'EOF'
+          def mirrorUrl = "https://maven-central.storage-download.googleapis.com/maven2"
+          def rewriteRepos = { RepositoryHandler repos ->
+              repos.all { repo ->
+                  if (repo instanceof MavenArtifactRepository) {
+                      def u = repo.url?.toString() ?: ""
+                      if (u.startsWith("https://repo.maven.apache.org/maven2") || u.startsWith("https://repo1.maven.org/maven2")) {
+                          repo.setUrl(mirrorUrl)
+                      }
+                  }
+              }
+          }
+          beforeSettings { settings ->
+              settings.pluginManagement.repositories {
+                  maven { url = uri(mirrorUrl) }
+                  google()
+                  gradlePluginPortal()
+              }
+              rewriteRepos(settings.pluginManagement.repositories)
+              rewriteRepos(settings.dependencyResolutionManagement.repositories)
+          }
+          allprojects {
+              buildscript {
+                  rewriteRepos(repositories)
+              }
+              rewriteRepos(repositories)
+          }
+          EOF
 
       - name: Check Android ARM64
         if: needs.pre_job.outputs.full_build != 'true'

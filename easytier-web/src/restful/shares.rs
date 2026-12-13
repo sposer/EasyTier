@@ -216,9 +216,9 @@ async fn revoke(
 ) -> Result<StatusCode, HttpHandleError> {
     let owner = authed_user_id(&auth).await?;
     let mut entries = store.active();
-    if !entries
+    if entries
         .get(&code)
-        .is_some_and(|ticket| ticket.owner == owner)
+        .is_none_or(|ticket| ticket.owner != owner)
     {
         return Ok(StatusCode::NOT_FOUND);
     }
