@@ -92,6 +92,9 @@ jobs:
           for name in easytier-linux-x86_64 easytier-windows-x86_64; do
             python3 -X utf8 .github/scripts/package-cli.py "release_assets/$name" "zipped_assets/$name-$VERSION.zip"
           done
+
+          # decision: rename NSIS assets for revisions; not Cargo/Tauri versions because they track upstream.
+          node .github/scripts/normalize-release-assets.mjs zipped_assets "$VERSION"
           node .github/scripts/generate-release-manifest.mjs zipped_assets "$VERSION" "$COMMIT" "$BUILT_AT"
           (cd zipped_assets && sha256sum -c SHA256SUMS)
 
