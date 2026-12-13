@@ -134,6 +134,10 @@ export async function validateConfig(cfg: NetworkConfig) {
   return await invoke<ValidateConfigResponse>('validate_config', { cfg: NetworkTypes.toBackendNetworkConfig(cfg) })
 }
 
+export function getNodeTomlConfig(instanceId: string) {
+  return invoke<string>('get_node_toml_config', { instanceId })
+}
+
 export async function getConfig(instanceId: string) {
   const config = await invoke<NetworkConfig>('get_config', { instanceId })
   return NetworkTypes.normalizeNetworkConfig(config)

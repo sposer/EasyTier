@@ -18,8 +18,9 @@ use easytier::instance::factory::{
 };
 use easytier::proto::api::config::{ConfigPatchAction, VpnPortalClientPatch};
 use easytier::proto::api::instance::{
-    GetVpnPortalInfoRequest, InstanceIdentifier, VpnPortalInfo, VpnPortalRpc,
-    VpnPortalRpcClientFactory, instance_identifier,
+    GetVpnPortalInfoRequest, InstanceIdentifier, PeerManageRpc, PeerManageRpcClientFactory,
+    ShowNodeInfoRequest, VpnPortalInfo, VpnPortalRpc, VpnPortalRpcClientFactory,
+    instance_identifier,
 };
 use easytier::proto::api::manage::{
     CollectNetworkInfoResponse, ValidateConfigResponse, VpnPortalClientConfig,
@@ -202,6 +203,33 @@ async fn collect_network_info(
         .handle_collect_network_info(manager::GuiHost(app), Some(vec![instance_id]))
         .await
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_node_toml_config(instance_id: String) -> Result<String, String> {
+    let instance_id = instance_id
+        .parse::<uuid::Uuid>()
+        .map_err(|e| e.to_string())?;
+    let client_manager = get_client_manager!()?;
+    let client = client_manager
+        .rpc_manager
+        .rpc_client()
+        .scoped_client::<PeerManageRpcClientFactory<BaseController>>(1, 1, "".to_string());
+    let response = client
+        .show_node_info(
+            BaseController::default(),
+            ShowNodeInfoRequest {
+                instance: Some(InstanceIdentifier {
+                    selector: Some(instance_identifier::Selector::Id(instance_id.into())),
+                }),
+            },
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(response
+        .node_info
+        .map(|info| info.config)
+        .unwrap_or_default())
 }
 
 #[tauri::command]
@@ -1147,6 +1175,7 @@ pub fn run_gui() -> std::process::ExitCode {
             generate_network_config,
             run_network_instance,
             collect_network_info,
+            get_node_toml_config,
             get_vpn_portal_info,
             patch_vpn_portal_clients,
             set_logging_level,

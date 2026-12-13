@@ -36,6 +36,7 @@ declare global {
   const getManagementStatus: typeof import('./composables/backend')['getManagementStatus']
   const getMobileTunConfig: typeof import('./composables/backend')['getMobileTunConfig']
   const getNetworkMetas: typeof import('./composables/backend')['getNetworkMetas']
+  const getNodeTomlConfig: typeof import('./composables/backend')['getNodeTomlConfig']
   const getServiceStatus: typeof import('./composables/backend')['getServiceStatus']
   const getVpnPortalInfo: typeof import('./composables/backend')['getVpnPortalInfo']
   const h: typeof import('vue')['h']
@@ -184,6 +185,7 @@ declare module 'vue' {
     readonly getManagementStatus: UnwrapRef<typeof import('./composables/backend')['getManagementStatus']>
     readonly getMobileTunConfig: UnwrapRef<typeof import('./composables/backend')['getMobileTunConfig']>
     readonly getNetworkMetas: UnwrapRef<typeof import('./composables/backend')['getNetworkMetas']>
+    readonly getNodeTomlConfig: UnwrapRef<typeof import('./composables/backend')['getNodeTomlConfig']>
     readonly getServiceStatus: UnwrapRef<typeof import('./composables/backend')['getServiceStatus']>
     readonly getVpnPortalInfo: UnwrapRef<typeof import('./composables/backend')['getVpnPortalInfo']>
     readonly h: UnwrapRef<typeof import('vue')['h']>

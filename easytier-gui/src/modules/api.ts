@@ -35,6 +35,9 @@ export class GUIRemoteClient implements Api.RemoteClient {
     async save_config(config: NetworkTypes.NetworkConfig): Promise<undefined> {
         await backend.saveNetworkConfig(config);
     }
+    get_node_toml_config(inst_id: string): Promise<string> {
+        return backend.getNodeTomlConfig(inst_id);
+    }
     async get_network_config(inst_id: string): Promise<NetworkTypes.NetworkConfig> {
         return backend.getConfig(inst_id);
     }
