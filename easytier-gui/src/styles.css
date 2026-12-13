@@ -44,6 +44,25 @@
   background-color: #0000005d;
 }
 
+.gui-dialog {
+  width: min(92vw, 34rem);
+}
+
+.gui-dialog .p-dialog-content {
+  overscroll-behavior: contain;
+}
+
+.gui-dialog .p-dialog-footer {
+  flex-wrap: wrap;
+}
+
+@media (pointer: coarse) {
+  .gui-dialog :is(.p-button, .p-inputtext), .quick-actions .p-button {
+    min-height: 44px;
+    font-size: 14px;
+  }
+}
+
 .p-password {
   width: 100%;
 }

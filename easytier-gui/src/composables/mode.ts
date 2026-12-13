@@ -3,6 +3,7 @@ import { androidPreferences, saveAndroidPreferences } from './android_management
 
 export interface WebClientConfig {
     config_server_url?: string
+    config_server_secure_mode?: boolean
 }
 
 export interface NormalMode extends WebClientConfig {

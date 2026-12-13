@@ -14,6 +14,7 @@ interface ServiceOptions {
   file_log_level: string
   file_log_dir: string
   config_server?: string
+  config_server_secure_mode?: boolean
 }
 
 export type ServiceStatus = "Running" | "Stopped" | "NotInstalled"
@@ -173,8 +174,8 @@ export async function isClientRunning() {
   return await invoke<boolean>('is_client_running')
 }
 
-export async function initWebClient(url?: string) {
-  return await invoke('init_web_client', { url })
+export async function initWebClient(url?: string, secureMode?: boolean) {
+  return await invoke('init_web_client', { url, secureMode })
 }
 
 export async function isWebClientConnected() {

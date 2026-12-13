@@ -30,6 +30,8 @@ import {
   saveVpnTileStoppedInstanceIds,
 } from '~/composables/config'
 import ModeSwitcher from '~/components/ModeSwitcher.vue'
+import QuickImportDialog from '~/components/QuickImportDialog.vue'
+import SecureModeSwitch from '~/components/SecureModeSwitch.vue'
 import { getEasytierVersion, getServiceStatus, getManagementStatus } from '~/composables/backend'
 import { managementWarningDetails, type OperationOutcome } from '~/composables/management_status'
 
@@ -43,6 +45,7 @@ const isModeSaving = ref(false)
 const manualDisconnect = ref(false)
 const managementReady = ref(type() !== 'android')
 
+const quickImportVisible = ref(false)
 const configServerDialogVisible = ref(false)
 const configServerConnected = ref(false)
 
@@ -63,17 +66,19 @@ async function openAutostartDialog() {
 
 async function onModeSave() {
   if (isModeSaving.value) {
-    return;
+    return false
   }
+  const previous = currentMode.value
   isModeSaving.value = true
   try {
-    await initWithMode(editingMode.value);
+    await initWithMode(editingMode.value)
     modeDialogVisible.value = false
+    return true
   }
   catch (e: any) {
-    toast.add({ severity: 'error', summary: t('error'), detail: e, life: 10000 })
-    console.error("Error switching mode", e, currentMode.value, editingMode.value)
-    await initWithMode(currentMode.value);
+    toast.add({ severity: 'error', summary: t('error'), detail: String(e), life: 10000 })
+    await initWithMode(previous)
+    return false
   }
   finally {
     isModeSaving.value = false
@@ -189,6 +194,7 @@ async function initWithMode(mode: Mode) {
           file_log_level: mode.file_log_level,
           rpc_portal: mode.rpc_portal,
           config_server: mode.config_server_url,
+          config_server_secure_mode: mode.config_server_secure_mode,
         })
         mode.installed_core_version = coreVersion
         serviceStatus = await getServiceStatus()
@@ -226,7 +232,8 @@ async function initWithMode(mode: Mode) {
   await sendConfigs(running_inst_ids.map(Utils.UuidToStr))
   if (mode.mode === 'normal') {
     mode.config_server_url = mode.config_server_url || undefined
-    initWebClient(mode.config_server_url)
+    configServerConnected.value = false
+    await initWebClient(mode.config_server_url, mode.config_server_secure_mode)
   }
   currentMode.value = mode
   try {
@@ -499,8 +506,30 @@ async function connectRpcClient(isNormalMode: boolean, url?: string) {
   console.log("easytier rpc connection established, isNormalMode: ", isNormalMode)
 }
 
-async function openConfigServerDialog() {
-  editingMode.value = JSON.parse(JSON.stringify(currentMode.value))
+const server = computed(() => currentMode.value.mode === 'remote' ? undefined : currentMode.value)
+const secureDraft = computed({
+  get: () => {
+    const draft = editingMode.value as WebClientConfig
+    return draft.config_server_secure_mode ?? (!draft.config_server_url || draft.config_server_url !== server.value?.config_server_url)
+  },
+  set: (secure: boolean) => {
+    const draft = editingMode.value as WebClientConfig
+    draft.config_server_secure_mode = secure
+  },
+})
+
+async function connectImportedServer(url: string, secure: boolean) {
+  editingMode.value = {
+    ...(server.value ?? { mode: 'normal' as const }),
+    config_server_url: url,
+    config_server_secure_mode: secure,
+  }
+  return onModeSave()
+}
+
+function openConfigServerDialog() {
+  if (!server.value) return
+  editingMode.value = { ...server.value }
   configServerDialogVisible.value = true
 }
 async function onConfigServerSave() {
@@ -508,31 +537,25 @@ async function onConfigServerSave() {
     configServerDialogVisible.value = false
     return;
   }
-  if (editingMode.value.mode === 'service') {
-    await new Promise<void>((resolve, reject) => {
-      confirm.require({
-        message: t('config-server.update_service_confirm'),
-        icon: 'pi pi-exclamation-triangle',
-        rejectProps: {
-          label: t('web.common.cancel'),
-          severity: 'secondary',
-          outlined: true
-        },
-        acceptProps: {
-          label: t('web.common.confirm'),
-        },
-        accept: async () => {
-          resolve()
-        },
-        reject: () => {
-          reject()
-        }
-      });
-    })
+  const apply = async () => {
+    const draft = editingMode.value as WebClientConfig
+    draft.config_server_url = draft.config_server_url?.trim() || undefined
+    draft.config_server_secure_mode = draft.config_server_url ? secureDraft.value : undefined
+    if (await onModeSave()) configServerDialogVisible.value = false
   }
-  console.log("Saving config server url", (editingMode.value as WebClientConfig).config_server_url)
-  await onModeSave();
-  configServerDialogVisible.value = false
+  if (editingMode.value.mode === 'service') {
+    confirm.require({
+      group: 'config-server',
+      header: t('config-server.title'),
+      message: t('config-server.update_service_confirm'),
+      icon: 'pi pi-exclamation-triangle',
+      rejectProps: { label: t('web.common.cancel'), severity: 'secondary', outlined: true },
+      acceptProps: { label: t('web.common.confirm') },
+      accept: apply,
+    })
+    return
+  }
+  await apply()
 }
 onMounted(() => {
   const timer = setInterval(async () => {
@@ -546,11 +569,11 @@ onMounted(() => {
   })
 })
 const configServerConnectionStatus = computed(() => {
-  if (currentMode.value.mode !== 'normal') {
-    return 'unknown'
-  }
-  if (!currentMode.value.config_server_url) {
+  if (!server.value?.config_server_url) {
     return 'disconnected'
+  }
+  if (server.value.mode === 'service') {
+    return 'unknown'
   }
   return configServerConnected.value ? 'connected' : 'connecting'
 })
@@ -559,10 +582,28 @@ const configServerConnectionStatus = computed(() => {
 
 <template>
   <div id="root" class="flex flex-col">
-    <Dialog v-model:visible="aboutVisible" modal :header="t('about.title')" :style="{ width: '70%' }">
+    <header class="quick-actions flex items-center justify-between gap-2 px-3 py-2 shrink-0">
+      <Button v-if="server" text severity="secondary" class="min-w-0 text-left" :disabled="isModeSaving || !managementReady" @click="openConfigServerDialog">
+        <i class="pi pi-server" aria-hidden="true" />
+        <span>
+          <strong>{{ t('config-server.title') }}</strong>{{ t('config-server.' + configServerConnectionStatus) }}
+          <small v-if="server.config_server_url" class="block">
+            <i :class="server.config_server_secure_mode ? 'pi pi-lock' : 'pi pi-unlock'" aria-hidden="true" />
+            {{ t(server.config_server_secure_mode ? 'quick.noiseOn' : 'quick.noiseOff') }}
+            <span v-if="server.mode === 'service'"> · {{ t('quick.service') }}</span>
+          </small>
+        </span>
+      </Button>
+      <span v-else>{{ t('mode.remote') }}</span>
+      <Button class="shrink-0" icon="pi pi-qrcode" :label="t('quick.title')" :disabled="isModeSaving || !managementReady" @click="quickImportVisible = true" />
+    </header>
+    <QuickImportDialog v-model:visible="quickImportVisible" :mode="currentMode.mode" :client="remoteClient"
+      :connect="connectImportedServer" @selected="instanceId = $event" />
+    <ConfirmDialog group="config-server" class="gui-dialog" />
+    <Dialog v-model:visible="aboutVisible" modal :header="t('about.title')" class="gui-dialog">
       <About />
     </Dialog>
-    <Dialog v-model:visible="modeDialogVisible" modal :header="t('mode.switch_mode')" :style="{ width: '50vw' }">
+    <Dialog v-model:visible="modeDialogVisible" modal :header="t('mode.switch_mode')" class="gui-dialog">
       <Message v-if="showAutostartHint" severity="info" :closable="false" class="mb-4">
         {{ t('mode.autostart_hint') }}
       </Message>
@@ -574,11 +615,12 @@ const configServerConnectionStatus = computed(() => {
     </Dialog>
 
     <Dialog v-model:visible="configServerDialogVisible" modal :header="t('config-server.title')"
-      :style="{ width: '50vw' }">
+      class="gui-dialog">
       <div class="flex flex-col gap-3">
         <label for="config-server-address">{{ t('config-server.address') }}</label>
         <InputText id="config-server-address" v-model="(editingMode as WebClientConfig).config_server_url"
-          :placeholder="t('config-server.address_placeholder')" />
+          :placeholder="t('config-server.address_placeholder')" :disabled="isModeSaving" />
+        <SecureModeSwitch v-model="secureDraft" :disabled="isModeSaving" />
         <small class="p-text-secondary whitespace-pre-wrap">{{ t('config-server.description') }}</small>
       </div>
       <template #footer>

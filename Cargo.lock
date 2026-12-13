@@ -2932,6 +2932,7 @@ dependencies = [
  "easytier-core",
  "libc",
  "once_cell",
+ "reqwest",
  "security-framework-sys",
  "serde",
  "serde_json",

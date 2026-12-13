@@ -2,9 +2,11 @@ import Aura from '@primeuix/themes/aura';
 import PrimeVue from 'primevue/config';
 
 import EasyTierFrontendLib, { I18nUtils } from 'easytier-frontend-lib';
-import { createRouter, createWebHistory } from 'vue-router/auto';
+import { createRouter, createWebHistory } from 'vue-router';
 import { routes } from 'vue-router/auto-routes';
 import App from '~/App.vue';
+import cn from '../locales/cn.json'
+import en from '../locales/en.json'
 
 import 'easytier-frontend-lib/style.css';
 import { ConfirmationService, DialogService, ToastService } from 'primevue';
@@ -28,6 +30,8 @@ if (import.meta.env.PROD) {
 }
 
 async function main() {
+  Object.assign(I18nUtils.localesMap.cn, cn)
+  Object.assign(I18nUtils.localesMap.en, en)
   await I18nUtils.loadLanguageAsync(I18nUtils.preferredLanguage())
 
   const app = createApp(App)

@@ -46,6 +46,19 @@ it('migrates source, backend and selection before deleting plaintext', async () 
   expect(storage.size).toBe(0)
 })
 
+it.each([true, false])('retains config server secure_mode=%s across Android selection changes', async (secure) => {
+  const profile = { mode: 'normal' as const, config_server_url: 'wss://example.org/team', config_server_secure_mode: secure }
+  invoke.mockResolvedValueOnce({ ...snapshot, profile })
+  const { bootstrapAndroidManagement, saveAndroidPreferences } = await import('./android_management')
+  const { loadMode, saveMode } = await import('./mode')
+  await bootstrapAndroidManagement()
+  expect(loadMode()).toEqual(profile)
+  const updated = { ...profile, config_server_secure_mode: !secure }
+  await saveMode(updated)
+  await saveAndroidPreferences({ selected_network: 'next' })
+  expect(invoke).toHaveBeenLastCalledWith('save_android_management_preferences', { profile: updated, selectedNetwork: 'next' })
+})
+
 it('keeps legacy credentials when migration fails', async () => {
   storage.set('networkList', '[]')
   storage.set('app_mode', '{"mode":"normal"}')

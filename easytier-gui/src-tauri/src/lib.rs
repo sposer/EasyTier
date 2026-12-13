@@ -4,6 +4,7 @@
 #[cfg(target_os = "android")]
 mod android_management;
 mod elevate;
+mod share;
 
 #[cfg(target_os = "linux")]
 mod linux_tray;
@@ -642,7 +643,11 @@ async fn is_client_running() -> Result<bool, String> {
 }
 
 #[tauri::command]
-async fn init_web_client(app: AppHandle, url: Option<String>) -> Result<(), String> {
+async fn init_web_client(
+    app: AppHandle,
+    url: Option<String>,
+    secure_mode: Option<bool>,
+) -> Result<(), String> {
     let mut web_client_guard = WEB_CLIENT.write().await;
     let Some(url) = url else {
         *web_client_guard = None;
@@ -668,7 +673,7 @@ async fn init_web_client(app: AppHandle, url: Option<String>) -> Result<(), Stri
             state_dir: Some(machine_id_state_dir),
         },
         None,
-        false,
+        secure_mode.unwrap_or(false),
         instance_manager,
         Some(hooks),
     )
@@ -881,6 +886,7 @@ mod service {
         pub(super) file_log_level: String,
         pub(super) file_log_dir: String,
         pub(super) config_server: Option<String>,
+        pub(super) config_server_secure_mode: Option<bool>,
     }
     impl ServiceOptions {
         fn to_args_vec(&self) -> Vec<std::ffi::OsString> {
@@ -899,6 +905,10 @@ mod service {
             if let Some(config_server) = &self.config_server {
                 args.push("--config-server".into());
                 args.push(config_server.clone().into());
+                if self.config_server_secure_mode.unwrap_or(false) {
+                    args.push("--secure-mode".into());
+                    args.push("true".into());
+                }
             }
 
             args
@@ -961,6 +971,28 @@ mod service {
 
     #[cfg(test)]
     mod tests {
+        #[test]
+        fn secure_mode_only_applies_to_an_enabled_config_server() {
+            let mut opts = super::ServiceOptions {
+                config_dir: "configs".into(),
+                rpc_portal: "127.0.0.1:15888".into(),
+                file_log_level: "info".into(),
+                file_log_dir: "logs".into(),
+                config_server: Some("wss://example.org/team".into()),
+                config_server_secure_mode: None,
+            };
+            let legacy = opts.to_args_vec();
+            opts.config_server_secure_mode = Some(false);
+            assert_eq!(legacy, opts.to_args_vec());
+            opts.config_server_secure_mode = Some(true);
+            let mut expected = legacy;
+            expected.push("--secure-mode".into());
+            expected.push("true".into());
+            assert_eq!(opts.to_args_vec(), expected);
+            opts.config_server = None;
+            assert!(!opts.to_args_vec().iter().any(|arg| arg == "--secure-mode"));
+        }
+
         #[test]
         fn service_environment_matches_platform() {
             #[cfg(target_os = "macos")]
@@ -1138,6 +1170,7 @@ pub fn run_gui() -> std::process::ExitCode {
             is_client_running,
             init_web_client,
             is_web_client_connected,
+            share::fetch_share_payload,
             get_log_dir_path,
             uses_user_tray,
             update_user_tray,
