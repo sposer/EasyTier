@@ -499,7 +499,7 @@ impl CentralNetworkService {
                     .publish_central_device_configs(user_id, machine_id, Vec::new())
                     .await?;
                 self.client_manager
-                    .invalidate_applied_config_revision(user_id, machine_id)
+                    .invalidate_managed_runtime(user_id, machine_id, Some(&revision))
                     .await;
                 let stopped = tokio::time::timeout(Duration::from_secs(30), async {
                     loop {
@@ -1131,9 +1131,9 @@ impl CentralNetworkService {
                 .publish_central_device_configs(user_id, device_id, configs)
                 .await
             {
-                Ok((_, true)) => {
+                Ok((revision, true)) => {
                     self.client_manager
-                        .invalidate_applied_config_revision(user_id, device_id)
+                        .invalidate_managed_runtime(user_id, device_id, Some(&revision))
                         .await
                 }
                 Ok((_, false)) => {}
@@ -1997,24 +1997,33 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn device_delete_waits_for_core_shutdown_and_restores_intent_on_failure() {
+    async fn wait_for(mut condition: impl AsyncFnMut() -> bool) {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while !condition().await {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("central publication did not converge before the next heartbeat");
+    }
+
+    struct ConnectedMember {
+        service: CentralNetworkService,
+        user_id: i32,
+        network_id: Uuid,
+        device: Uuid,
+        core: Arc<easytier::instance::factory::NativeInstanceManager>,
+        _client: easytier::web_client::WebClient,
+    }
+
+    async fn connected_member() -> ConnectedMember {
         use easytier::{
             instance::factory::native_instance_manager,
             proto::rpc::standalone::{runtime_udp_tunnel_dialer, runtime_udp_tunnel_listener},
             web_client::WebClient,
         };
-        async fn wait_for(mut condition: impl FnMut() -> bool) {
-            tokio::time::timeout(Duration::from_secs(20), async {
-                while !condition() {
-                    tokio::time::sleep(Duration::from_millis(50)).await;
-                }
-            })
-            .await
-            .unwrap();
-        }
         let db = Db::memory_db().await;
-        let user_id = db.auto_create_user("delete-owner").await.unwrap().id;
+        let user_id = db.auto_create_user("member-owner").await.unwrap().id;
         let webhook = crate::webhook::WebhookConfig::new(None, None, None, None, None)
             .with_handler(Arc::new(
                 crate::central_network::device_auth::DeviceAuth::new(db.clone(), false),
@@ -2022,7 +2031,8 @@ mod tests {
         let mut manager = ClientManager::new(
             db.clone(),
             None,
-            HeartbeatPolicy::from_millis(1000, 10000).unwrap(),
+            // Periodic validation must not mask a missed publication wakeup.
+            HeartbeatPolicy::from_millis(60_000, 65_000).unwrap(),
             Arc::new(FeatureFlags::default()),
             Arc::new(webhook),
         );
@@ -2067,24 +2077,70 @@ mod tests {
             )
             .await
             .unwrap();
-        let before = service.load(user_id, network_id).await.unwrap();
         let core = Arc::new(native_instance_manager());
-        let _client = WebClient::new(
+        let client = WebClient::new(
             runtime_udp_tunnel_dialer(url),
-            "delete-owner",
+            "member-owner",
             device,
-            "delete-test",
+            "member-test",
             false,
             core.clone(),
             None,
         );
-        wait_for(|| core.config(network_id).is_some()).await;
+        wait_for(async || core.config(network_id).is_some()).await;
+        ConnectedMember {
+            service,
+            user_id,
+            network_id,
+            device,
+            core,
+            _client: client,
+        }
+    }
+
+    #[tokio::test]
+    async fn central_publish_sets_and_clears_running_hostname_before_next_heartbeat() {
+        let member = connected_member().await;
+        let network_id = member.network_id;
+        let instance = member.core.instance(network_id).unwrap();
+        let default_hostname = instance.node_snapshot().await.hostname;
+        let custom = format!("node-{}", &network_id.to_string()[..8]);
+        for (hostname, expected) in [(custom.as_str(), &custom), ("", &default_hostname)] {
+            member
+                .service
+                .update_member(
+                    member.user_id,
+                    network_id,
+                    member.device,
+                    UpdateMemberReq {
+                        hostname_override: Some(hostname.to_owned()),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+            wait_for(async || &instance.node_snapshot().await.hostname == expected).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn device_delete_waits_for_core_shutdown_and_restores_intent_on_failure() {
+        let ConnectedMember {
+            service,
+            user_id,
+            network_id,
+            device,
+            core,
+            _client,
+        } = connected_member().await;
+        let db = &service.db;
+        let before = service.load(user_id, network_id).await.unwrap();
         sqlx::query("CREATE TRIGGER fail_device_delete BEFORE DELETE ON devices BEGIN SELECT RAISE(ABORT, 'forced deletion failure'); END")
             .execute(&db.inner()).await.unwrap();
         assert!(service.delete_device(user_id, device, true).await.is_err());
         assert_eq!(service.load(user_id, network_id).await.unwrap(), before);
         assert!(db.list_blocked_devices(user_id).await.unwrap().is_empty());
-        wait_for(|| core.config(network_id).is_some()).await;
+        wait_for(async || core.config(network_id).is_some()).await;
         sqlx::query("DROP TRIGGER fail_device_delete")
             .execute(&db.inner())
             .await
