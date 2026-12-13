@@ -51,6 +51,7 @@ impl WebhookHandler for DeviceAuth {
             .record_blocked_attempt(device, &request.hostname)
             .await?
         {
+            self.db.events.notify_blocked(user_id);
             return Ok(response);
         }
 

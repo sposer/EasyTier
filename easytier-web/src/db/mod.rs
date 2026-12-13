@@ -229,6 +229,8 @@ fn restrict_database_file_permissions(_db_path: &str) -> anyhow::Result<()> {
 
 #[derive(Debug, Clone)]
 pub struct Db {
+    // Shared by the registry, device authenticator and live session storage.
+    pub events: crate::restful::events::EventHub,
     db_path: String,
     db: SqlitePool,
     orm_db: DatabaseConnection,
@@ -241,6 +243,7 @@ impl Db {
         migrator::Migrator::up(&orm_db, None).await?;
 
         Ok(Self {
+            events: Default::default(),
             db_path: db_path.to_string(),
             db,
             orm_db,

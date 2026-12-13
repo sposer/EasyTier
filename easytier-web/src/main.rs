@@ -84,6 +84,12 @@ struct Cli {
     )]
     config_server_port: u16,
 
+    #[arg(long, env = "ET_CONFIG_SERVER_ADDR", value_name = "IP", help = t!("cli.config_server_addr").to_string())]
+    config_server_addr: Option<IpAddr>,
+
+    #[arg(long, env = "ET_DOWNLOADS_BASE_URL", default_value = "/releases", value_name = "STRING", help = t!("cli.downloads_base_url").to_string())]
+    downloads_base_url: String,
+
     #[arg(
         long,
         short='p',
@@ -260,33 +266,33 @@ type ConfigServerListener = Box<dyn SocketListener<Accepted = Box<dyn Tunnel>>>;
 fn get_config_server_listeners(
     protocol: &str,
     port: u16,
+    addr: Option<IpAddr>,
 ) -> Result<Vec<ConfigServerListener>, Error> {
     let scheme = protocol
         .parse()
         .map_err(|_| Error::InvalidUrl(protocol.to_string()))?;
-    // Wildcard binds do not require a default route or a public IP address.
-    let ipv6 = SocketAddr::new(Ipv6Addr::UNSPECIFIED.into(), port);
-    let ipv4 = SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), port);
-    match scheme {
-        IpScheme::Tcp => Ok(vec![
-            Box::new(runtime_rpc_listener(ipv6)),
-            Box::new(runtime_rpc_listener(ipv4)),
-        ]),
-        IpScheme::Udp => Ok(vec![
-            Box::new(runtime_udp_tunnel_listener(
-                format!("udp://{ipv6}").parse().unwrap(),
-                ipv6,
-            )),
-            Box::new(runtime_udp_tunnel_listener(
-                format!("udp://{ipv4}").parse().unwrap(),
-                ipv4,
-            )),
-        ]),
-        IpScheme::Ws => Ok(vec![Box::new(WsTunnelListener::new(
-            format!("ws://{ipv4}").parse().unwrap(),
-        ))]),
-        _ => Err(Error::InvalidUrl(protocol.to_string())),
-    }
+    let addresses = match addr {
+        Some(ip) => vec![ip],
+        None if matches!(scheme, IpScheme::Ws) => vec![Ipv4Addr::UNSPECIFIED.into()],
+        None => vec![Ipv6Addr::UNSPECIFIED.into(), Ipv4Addr::UNSPECIFIED.into()],
+    };
+    addresses
+        .into_iter()
+        .map(|ip| -> Result<ConfigServerListener, Error> {
+            let addr = SocketAddr::new(ip, port);
+            match scheme {
+                IpScheme::Tcp => Ok(Box::new(runtime_rpc_listener(addr))),
+                IpScheme::Udp => Ok(Box::new(runtime_udp_tunnel_listener(
+                    format!("udp://{addr}").parse().unwrap(),
+                    addr,
+                ))),
+                IpScheme::Ws => Ok(Box::new(WsTunnelListener::new(
+                    format!("ws://{addr}").parse().unwrap(),
+                ))),
+                _ => Err(Error::InvalidUrl(protocol.to_string())),
+            }
+        })
+        .collect()
 }
 
 #[tokio::main(flavor = "multi_thread", worker_threads = 4)]
@@ -391,8 +397,12 @@ async fn main() {
         feature_flags.clone(),
         webhook_config.clone(),
     );
-    for listener in
-        get_config_server_listeners(&cli.config_server_protocol, cli.config_server_port).unwrap()
+    for listener in get_config_server_listeners(
+        &cli.config_server_protocol,
+        cli.config_server_port,
+        cli.config_server_addr,
+    )
+    .unwrap()
     {
         let local_url = listener.local_url();
         let result = if let Some(instances) = network_instances.as_ref() {
@@ -474,6 +484,7 @@ async fn main() {
         cli.config_server_protocol.clone(),
         cli.config_server_port,
         cli.config_server_host.clone(),
+        cli.downloads_base_url,
     )
     .await
     .unwrap()

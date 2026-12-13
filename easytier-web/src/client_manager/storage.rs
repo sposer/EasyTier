@@ -235,9 +235,17 @@ impl Storage {
         .is_some()
     }
 
-    fn update_client_info_map(map: &DashMap<uuid::Uuid, ClientInfo>, client_info: &ClientInfo) {
-        map.entry(client_info.storage_token.machine_id)
-            .and_modify(|e| {
+    fn update_client_info_map(
+        map: &DashMap<uuid::Uuid, ClientInfo>,
+        client_info: ClientInfo,
+    ) -> bool {
+        match map.entry(client_info.storage_token.machine_id) {
+            Entry::Vacant(entry) => {
+                entry.insert(client_info);
+                true
+            }
+            Entry::Occupied(mut entry) => {
+                let e = entry.get();
                 let same_client = e.storage_token.client_url
                     == client_info.storage_token.client_url
                     && e.storage_token.user_id == client_info.storage_token.user_id;
@@ -252,15 +260,16 @@ impl Storage {
                 } else {
                     e.report_time < client_info.report_time
                 };
-                if should_replace {
-                    assert_eq!(
-                        e.storage_token.machine_id,
-                        client_info.storage_token.machine_id
-                    );
-                    *e = client_info.clone();
+                if !should_replace {
+                    return false;
                 }
-            })
-            .or_insert(client_info.clone());
+                let changed = !same_client
+                    || e.authorized != client_info.authorized
+                    || e.session_epoch != client_info.session_epoch;
+                entry.insert(client_info);
+                changed
+            }
+        }
     }
 
     #[cfg(test)]
@@ -291,13 +300,19 @@ impl Storage {
 
         let inner = self.0.user_clients_map.entry(stoken.user_id).or_default();
 
+        let (user_id, machine_id) = (stoken.user_id, stoken.machine_id);
         let client_info = ClientInfo {
-            storage_token: stoken.clone(),
+            storage_token: stoken,
             report_time,
             authorized,
             session_epoch,
         };
-        Self::update_client_info_map(&inner, &client_info);
+        if Self::update_client_info_map(&inner, client_info) {
+            self.db().events.notify_devices(user_id);
+            if authorized {
+                self.db().events.notify_machine_runtime(user_id, machine_id);
+            }
+        }
     }
 
     pub fn remove_client(&self, stoken: &StorageToken) {
@@ -324,6 +339,9 @@ impl Storage {
                 removed = Self::remove_client_info_map(set, stoken, session_epoch);
                 set.is_empty()
             });
+        if removed {
+            self.db().events.notify_devices(stoken.user_id);
+        }
         removed
     }
 

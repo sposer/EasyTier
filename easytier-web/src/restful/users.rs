@@ -133,6 +133,8 @@ impl Backend {
         entity::users::Entity::update(user)
             .exec(self.db.orm_db())
             .await?;
+        // The new password invalidates the auth hash in every existing session.
+        self.db.events.notify_session_invalidated(id);
 
         Ok(())
     }
@@ -243,3 +245,46 @@ impl AuthzBackend for Backend {
 //
 // Note that we've supplied our concrete backend here.
 pub type AuthSession = axum_login::AuthSession<Backend>;
+
+pub(super) const AUTH_DATA_KEY: &str = "axum-login.data";
+
+// Mirrors axum-login 0.19's private session::Data. Both fields must be present
+// and non-null for an authenticated session.
+#[derive(Deserialize)]
+struct StoredLogin {
+    user_id: db::UserIdInDb,
+    auth_hash: Vec<u8>,
+}
+
+pub(super) struct StreamSession {
+    pub user_id: db::UserIdInDb,
+    pub id: tower_sessions::session::Id,
+    pub store: tower_sessions_sqlx_store::SqliteStore,
+    pub backend: Backend,
+}
+
+impl StreamSession {
+    pub async fn valid(&self) -> bool {
+        use subtle::ConstantTimeEq;
+        use tower_sessions::{SessionStore, cookie::time::OffsetDateTime};
+
+        // Load afresh: the request's Session caches the handshake record.
+        let Ok(Some(mut record)) = self.store.load(&self.id).await else {
+            return false;
+        };
+        let Some(data) = record.data.remove(AUTH_DATA_KEY) else {
+            return false;
+        };
+        let Ok(login) = serde_json::from_value::<StoredLogin>(data) else {
+            return false;
+        };
+        if record.id != self.id || login.user_id != self.user_id {
+            return false;
+        }
+        let Ok(Some(user)) = self.backend.get_user(&self.user_id).await else {
+            return false;
+        };
+        record.expiry_date > OffsetDateTime::now_utc()
+            && bool::from(login.auth_hash.ct_eq(user.session_auth_hash()))
+    }
+}

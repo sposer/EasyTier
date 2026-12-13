@@ -572,6 +572,15 @@ impl SessionRpcService {
             && a.support_port_forward_comments == b.support_port_forward_comments
     }
 
+    fn workspace_changed(data: &SessionData, req: &HeartbeatRequest) -> bool {
+        data.req.as_ref().is_none_or(|previous| {
+            previous.hostname != req.hostname
+                || previous.easytier_version != req.easytier_version
+                || previous.running_network_instances != req.running_network_instances
+                || previous.failed_network_instances != req.failed_network_instances
+        })
+    }
+
     fn store_latest_heartbeat_req(
         data: &mut SessionData,
         req: HeartbeatRequest,
@@ -782,6 +791,8 @@ impl SessionRpcService {
                 return Err(anyhow::anyhow!("webhook session is invalid").into());
             }
             let failure_notify = Self::update_heartbeat_failed_instance_ids_locked(&mut data, &req);
+            let changed =
+                storage.db().events.has_subscribers() && Self::workspace_changed(&data, &req);
             let runtime_req = Self::store_latest_heartbeat_req(&mut data, req);
             let heartbeat_count = data
                 .heartbeat_count
@@ -794,6 +805,12 @@ impl SessionRpcService {
             let authorized = data.auth_state.is_authorized();
             if let Some(storage_token) = data.storage_token.clone() {
                 let report_time = Self::heartbeat_report_timestamp(&runtime_req);
+                if authorized && changed {
+                    storage
+                        .db()
+                        .events
+                        .notify_runtime_change(storage_token.user_id, machine_id);
+                }
                 storage.update_session_client(
                     storage_token,
                     report_time,
@@ -868,6 +885,15 @@ impl SessionRpcService {
         let (storage_token, notifier, runtime_req, session_epoch, validation_notify) = {
             let mut data = self.data.write().await;
             let is_new_storage_token = data.storage_token.is_none();
+            if !is_new_storage_token
+                && storage.db().events.has_subscribers()
+                && Self::workspace_changed(&data, &req)
+            {
+                storage
+                    .db()
+                    .events
+                    .notify_runtime_change(user_id, machine_id);
+            }
             let validation_notify =
                 Self::update_heartbeat_failed_instance_ids_locked(&mut data, &req);
             let runtime_req = Self::store_latest_heartbeat_req(&mut data, req.clone());
@@ -1755,6 +1781,48 @@ mod tests {
 
         assert_eq!(first.runtime_id, Some(first_runtime_id));
         assert_ne!(first, restarted);
+    }
+
+    #[tokio::test]
+    async fn workspace_notifications_ignore_heartbeat_timestamps() {
+        use crate::restful::events::WorkspaceEventKind;
+        let storage = Storage::new(crate::db::Db::memory_db().await);
+        let mut events = storage.db().events.subscribe();
+        let data = SessionData::new(
+            storage.weak_ref(),
+            "tcp://127.0.0.1:1122".parse().unwrap(),
+            None,
+            Arc::new(FeatureFlags {
+                allow_auto_create_user: true,
+                ..Default::default()
+            }),
+            Arc::new(crate::webhook::WebhookConfig::new(
+                None, None, None, None, None,
+            )),
+        );
+        let service = SessionRpcService {
+            data: Arc::new(RwLock::new(data)),
+            heartbeat_policy: HeartbeatPolicy::default(),
+        };
+        let machine_id = uuid::Uuid::new_v4();
+        let mut request = heartbeat_request("owner", machine_id);
+        for (second, hostname, changed) in
+            [(1, "first", true), (2, "first", false), (3, "second", true)]
+        {
+            request.hostname = hostname.into();
+            request.report_time = format!("2026-12-12T00:00:0{second}Z");
+            service.handle_heartbeat(request.clone()).await.unwrap();
+            if changed {
+                assert!(matches!(
+                    events.try_recv().unwrap().kind,
+                    WorkspaceEventKind::Devices
+                ));
+                assert!(
+                    matches!(events.try_recv().unwrap().kind, WorkspaceEventKind::MachineRuntime { machine_id: id } if id == machine_id)
+                );
+            }
+            assert!(events.is_empty());
+        }
     }
 
     #[tokio::test]

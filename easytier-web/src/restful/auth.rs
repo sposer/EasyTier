@@ -158,7 +158,16 @@ mod get {
 
     pub async fn logout(auth_session: AuthSession) -> Result<Json<Void>, HttpHandleError> {
         match auth_session.logout().await {
-            Ok(_) => Ok(Json(Void::default())),
+            Ok(user) => {
+                if let Some(user) = user {
+                    auth_session
+                        .backend()
+                        .db()
+                        .events
+                        .notify_session_invalidated(user.db_user.id);
+                }
+                Ok(Json(Void::default()))
+            }
             Err(e) => {
                 tracing::error!("Failed to logout: {:?}", e);
                 Err((

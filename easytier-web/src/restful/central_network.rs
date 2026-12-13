@@ -43,8 +43,8 @@ struct CreateNetworkJsonReq {
     network_secret: Option<String>,
 }
 
-#[derive(Debug, serde::Serialize)]
-struct ListNetworksJsonResp {
+#[derive(Debug, Default, serde::Serialize)]
+pub(super) struct ListNetworksJsonResp {
     networks: Vec<NetworkSummary>,
 }
 
@@ -78,11 +78,20 @@ impl CentralNetworkApi {
         auth: AuthSession,
         Extension(service): Service,
     ) -> Result<Json<ListNetworksJsonResp>, HttpHandleError> {
+        Self::query_networks(&service, authed_user_id(&auth).await?)
+            .await
+            .map(Json)
+    }
+
+    pub(super) async fn query_networks(
+        service: &CentralNetworkService,
+        user_id: crate::db::UserIdInDb,
+    ) -> Result<ListNetworksJsonResp, HttpHandleError> {
         let networks = service
-            .list_networks(authed_user_id(&auth).await?)
+            .list_networks(user_id)
             .await
             .map_err(convert_error)?;
-        Ok(Json(ListNetworksJsonResp { networks }))
+        Ok(ListNetworksJsonResp { networks })
     }
 
     async fn create_network(
@@ -90,15 +99,16 @@ impl CentralNetworkApi {
         Extension(service): Service,
         Json(request): Json<CreateNetworkJsonReq>,
     ) -> Result<Json<NetworkDetail>, HttpHandleError> {
-        service
-            .create_network(
-                authed_user_id(&auth).await?,
-                request.settings,
-                request.network_secret,
-            )
+        let user_id = authed_user_id(&auth).await?;
+        let network = service
+            .create_network(user_id, request.settings, request.network_secret)
             .await
-            .map(Json)
-            .map_err(convert_error)
+            .map_err(convert_error)?;
+        service
+            .db
+            .events
+            .notify_networks(user_id, network.network_id.parse().ok());
+        Ok(Json(network))
     }
 
     async fn get_network(
@@ -119,11 +129,13 @@ impl CentralNetworkApi {
         Path(network_id): Path<Uuid>,
         Json(request): Json<UpdateNetworkReq>,
     ) -> Result<Json<NetworkDetail>, HttpHandleError> {
-        service
-            .update_network(authed_user_id(&auth).await?, network_id, request)
+        let user_id = authed_user_id(&auth).await?;
+        let network = service
+            .update_network(user_id, network_id, request)
             .await
-            .map(Json)
-            .map_err(convert_error)
+            .map_err(convert_error)?;
+        service.db.events.notify_network_change(user_id, network_id);
+        Ok(Json(network))
     }
 
     async fn delete_network(
@@ -131,10 +143,12 @@ impl CentralNetworkApi {
         Extension(service): Service,
         Path(network_id): Path<Uuid>,
     ) -> Result<StatusCode, HttpHandleError> {
+        let user_id = authed_user_id(&auth).await?;
         service
-            .delete_network(authed_user_id(&auth).await?, network_id)
+            .delete_network(user_id, network_id)
             .await
             .map_err(convert_error)?;
+        service.db.events.notify_network_change(user_id, network_id);
         Ok(StatusCode::NO_CONTENT)
     }
 
@@ -156,10 +170,12 @@ impl CentralNetworkApi {
         Path(network_id): Path<Uuid>,
         Json(request): Json<AddMembersReq>,
     ) -> Result<StatusCode, HttpHandleError> {
+        let user_id = authed_user_id(&auth).await?;
         service
-            .add_members(authed_user_id(&auth).await?, network_id, request)
+            .add_members(user_id, network_id, request)
             .await
             .map_err(convert_error)?;
+        service.db.events.notify_network_change(user_id, network_id);
         Ok(StatusCode::NO_CONTENT)
     }
 
@@ -169,11 +185,13 @@ impl CentralNetworkApi {
         Path((network_id, device_id)): Path<(Uuid, Uuid)>,
         Json(request): Json<UpdateMemberReq>,
     ) -> Result<Json<MemberInfo>, HttpHandleError> {
-        service
-            .update_member(authed_user_id(&auth).await?, network_id, device_id, request)
+        let user_id = authed_user_id(&auth).await?;
+        let member = service
+            .update_member(user_id, network_id, device_id, request)
             .await
-            .map(Json)
-            .map_err(convert_error)
+            .map_err(convert_error)?;
+        service.db.events.notify_network_change(user_id, network_id);
+        Ok(Json(member))
     }
 
     async fn remove_member(
@@ -181,10 +199,12 @@ impl CentralNetworkApi {
         Extension(service): Service,
         Path((network_id, device_id)): Path<(Uuid, Uuid)>,
     ) -> Result<StatusCode, HttpHandleError> {
+        let user_id = authed_user_id(&auth).await?;
         service
-            .remove_member(authed_user_id(&auth).await?, network_id, device_id)
+            .remove_member(user_id, network_id, device_id)
             .await
             .map_err(convert_error)?;
+        service.db.events.notify_network_change(user_id, network_id);
         Ok(StatusCode::NO_CONTENT)
     }
 
@@ -206,16 +226,13 @@ impl CentralNetworkApi {
         Path((network_id, device_id)): Path<(Uuid, Uuid)>,
         Json(request): Json<SetMemberConfigJsonReq>,
     ) -> Result<Json<MemberInfo>, HttpHandleError> {
-        service
-            .set_member_config(
-                authed_user_id(&auth).await?,
-                network_id,
-                device_id,
-                request.config,
-            )
+        let user_id = authed_user_id(&auth).await?;
+        let member = service
+            .set_member_config(user_id, network_id, device_id, request.config)
             .await
-            .map(Json)
-            .map_err(convert_error)
+            .map_err(convert_error)?;
+        service.db.events.notify_network_change(user_id, network_id);
+        Ok(Json(member))
     }
 
     async fn clear_member_config(
@@ -223,10 +240,12 @@ impl CentralNetworkApi {
         Extension(service): Service,
         Path((network_id, device_id)): Path<(Uuid, Uuid)>,
     ) -> Result<StatusCode, HttpHandleError> {
+        let user_id = authed_user_id(&auth).await?;
         service
-            .clear_member_config(authed_user_id(&auth).await?, network_id, device_id)
+            .clear_member_config(user_id, network_id, device_id)
             .await
             .map_err(convert_error)?;
+        service.db.events.notify_network_change(user_id, network_id);
         Ok(StatusCode::NO_CONTENT)
     }
 
@@ -248,10 +267,12 @@ impl CentralNetworkApi {
         Path(network_id): Path<Uuid>,
         Json(policy): Json<AclPolicy>,
     ) -> Result<Json<AclPolicyInfo>, HttpHandleError> {
+        let user_id = authed_user_id(&auth).await?;
         let policy = service
-            .update_acl_policy(authed_user_id(&auth).await?, network_id, policy)
+            .update_acl_policy(user_id, network_id, policy)
             .await
             .map_err(convert_error)?;
+        service.db.events.notify_network_change(user_id, network_id);
         Ok(Json(AclPolicyInfo { policy }))
     }
 
@@ -273,11 +294,13 @@ impl CentralNetworkApi {
         Path(network_id): Path<Uuid>,
         Json(request): Json<GenerateCredentialReq>,
     ) -> Result<Json<NetworkCredentialInfo>, HttpHandleError> {
-        service
-            .generate_credential(authed_user_id(&auth).await?, network_id, request)
+        let user_id = authed_user_id(&auth).await?;
+        let credential = service
+            .generate_credential(user_id, network_id, request)
             .await
-            .map(Json)
-            .map_err(convert_error)
+            .map_err(convert_error)?;
+        service.db.events.notify_network_change(user_id, network_id);
+        Ok(Json(credential))
     }
 
     async fn revoke_credential(
@@ -285,10 +308,12 @@ impl CentralNetworkApi {
         Extension(service): Service,
         Path((network_id, credential_id)): Path<(Uuid, String)>,
     ) -> Result<StatusCode, HttpHandleError> {
+        let user_id = authed_user_id(&auth).await?;
         service
-            .revoke_credential(authed_user_id(&auth).await?, network_id, &credential_id)
+            .revoke_credential(user_id, network_id, &credential_id)
             .await
             .map_err(convert_error)?;
+        service.db.events.notify_network_change(user_id, network_id);
         Ok(StatusCode::NO_CONTENT)
     }
 

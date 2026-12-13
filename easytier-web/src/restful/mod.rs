@@ -1,9 +1,13 @@
 mod auth;
 pub(crate) mod captcha;
 mod central_network;
+pub(crate) mod events;
+#[cfg(test)]
+mod http_tests;
 mod network;
 pub(crate) mod oidc;
 mod rpc;
+mod shares;
 mod users;
 
 use std::{net::SocketAddr, sync::Arc};
@@ -52,6 +56,7 @@ pub struct RestfulServer {
     /// Address advertised in the device enrollment command. When unset the
     /// dashboard falls back to the origin the browser used.
     config_server_host: Option<String>,
+    downloads_base_url: String,
     db: Db,
     oidc_config: oidc::OidcConfig,
     web_router: Option<Router>,
@@ -66,6 +71,14 @@ struct ListSessionJsonResp(Vec<StorageToken>);
 #[derive(Debug, serde::Deserialize, serde::Serialize)]
 struct GetSummaryJsonResp {
     device_count: u32,
+}
+
+impl GetSummaryJsonResp {
+    fn from_count(count: usize) -> Self {
+        Self {
+            device_count: count as u32,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -162,6 +175,7 @@ impl RestfulServer {
         config_server_protocol: String,
         config_server_port: u16,
         config_server_host: Option<String>,
+        downloads_base_url: String,
     ) -> anyhow::Result<Self> {
         assert!(client_mgr.is_running());
 
@@ -173,6 +187,10 @@ impl RestfulServer {
             webhook_config,
             config_server_protocol,
             config_server_port,
+            downloads_base_url: match downloads_base_url.trim() {
+                "" => "/releases".to_owned(),
+                url => url.to_owned(),
+            },
             config_server_host: config_server_host
                 .map(|host| host.trim().to_string())
                 .filter(|host| !host.is_empty()),
@@ -214,10 +232,7 @@ impl RestfulServer {
                 .len()
         };
 
-        Ok(GetSummaryJsonResp {
-            device_count: device_count as u32,
-        }
-        .into())
+        Ok(Json(GetSummaryJsonResp::from_count(device_count)))
     }
 
     async fn handle_get_console_info(
@@ -275,9 +290,8 @@ impl RestfulServer {
         }
     }
 
-    #[allow(unused_mut)]
     pub async fn start(
-        mut self,
+        self,
     ) -> Result<
         (
             AbortOnDropHandle<()>,
@@ -286,24 +300,30 @@ impl RestfulServer {
         anyhow::Error,
     > {
         let listener = TcpListener::bind(self.bind_addr).await?;
-
-        // Session layer.
-        //
-        // This uses `tower-sessions` to establish a layer that will provide the session
-        // as a request extension.
         let session_store = SqliteStore::new(self.db.inner());
         session_store.migrate().await?;
-
         let delete_task = AbortOnDropHandle::new(tokio::task::spawn(
             session_store
                 .clone()
                 .continuously_delete_expired(tokio::time::Duration::from_secs(60)),
         ));
+        let app = self.router(session_store);
+        let serve_task = AbortOnDropHandle::new(tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        }));
+        Ok((serve_task, delete_task))
+    }
 
+    fn router(self, session_store: SqliteStore) -> Router {
+        use tower_http::compression::predicate::{DefaultPredicate, NotForContentType, Predicate};
+        // Session layer.
+        //
+        // This uses `tower-sessions` to establish a layer that will provide the session
+        // as a request extension.
         // Generate a cryptographic key to sign the session cookie.
         let key = Key::generate();
 
-        let session_layer = SessionManagerLayer::new(session_store)
+        let session_layer = SessionManagerLayer::new(session_store.clone())
             .with_secure(false)
             .with_same_site(SameSite::Lax)
             .with_expiry(Expiry::OnInactivity(Duration::days(1)))
@@ -314,13 +334,16 @@ impl RestfulServer {
         // This combines the session layer with our backend to establish the auth
         // service which will provide the auth session as a request extension.
         let backend = Backend::new(self.db.clone());
-        let auth_layer = AuthManagerLayerBuilder::new(backend, session_layer).build();
+        let auth_layer = AuthManagerLayerBuilder::new(backend, session_layer)
+            .with_data_key(users::AUTH_DATA_KEY)
+            .build();
         let compression_layer = tower_http::compression::CompressionLayer::new()
             .br(true)
             .deflate(true)
             .gzip(true)
             .zstd(true)
-            .quality(tower_http::compression::CompressionLevel::Default);
+            .quality(tower_http::compression::CompressionLevel::Default)
+            .compress_when(DefaultPredicate::new().and(NotForContentType::SSE));
 
         // Token-authenticated management routes that bypass session auth.
         let internal_app = if self.webhook_config.has_internal_auth() {
@@ -351,7 +374,15 @@ impl RestfulServer {
         } else {
             central_network::CentralNetworkApi::build_route()
         };
+        let public_info = serde_json::json!({
+            "version": crate::EASYTIER_VERSION,
+            "registration_enabled": !self.feature_flags.disable_registration,
+            "oidc_enabled": self.oidc_config.enabled,
+            "downloads_base_url": self.downloads_base_url,
+        });
         let mut app = Router::new()
+            .merge(events::router().layer(Extension(session_store)))
+            .merge(shares::router())
             .route("/api/v1/summary", get(Self::handle_get_summary))
             .route("/api/v1/console-info", get(Self::handle_get_console_info))
             .route("/api/v1/sessions", get(Self::handle_list_all_sessions))
@@ -367,6 +398,12 @@ impl RestfulServer {
                 post(Self::handle_generate_config),
             )
             .route("/api/v1/parse-config", post(Self::handle_parse_config))
+            .route(
+                "/api/v1/public-info",
+                get(move || async move { Json(public_info) }),
+            )
+            .route("/api/v1/shares/{code}", get(shares::redeem))
+            .layer(Extension(shares::ShareStore::default()))
             .layer(Extension(self.central_service.clone()))
             .layer(Extension(self.oidc_config.clone()))
             .layer(Extension(ConsoleInfoConfig {
@@ -384,17 +421,10 @@ impl RestfulServer {
         }
 
         #[cfg(feature = "embed")]
-        let app = if let Some(web_router) = self.web_router.take() {
-            app.merge(web_router)
-        } else {
-            app
-        };
-
-        let serve_task = AbortOnDropHandle::new(tokio::spawn(async move {
-            axum::serve(listener, app).await.unwrap();
-        }));
-
-        Ok((serve_task, delete_task))
+        if let Some(web_router) = self.web_router {
+            app = app.merge(web_router);
+        }
+        app
     }
 
     /// Session listing endpoint for token-authenticated management clients.

@@ -446,6 +446,10 @@ impl ClientManager {
         s.data().read().await.location().cloned()
     }
 
+    pub(crate) fn events(&self) -> &crate::restful::events::EventHub {
+        &self.db().events
+    }
+
     fn db(&self) -> &Db {
         self.storage.db()
     }

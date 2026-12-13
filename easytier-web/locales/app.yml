@@ -13,6 +13,12 @@ cli:
   file_log_dir:
     en: "The directory to save the log files, default is the current directory"
     zh-CN: "保存日志文件的目录，默认为当前目录"
+  config_server_addr:
+    en: "Bind the config server only to this IP address, e.g. 127.0.0.1 or ::1"
+    zh-CN: "仅在指定 IP 地址上监听配置服务，例如 127.0.0.1 或 ::1"
+  downloads_base_url:
+    en: "Base URL or path for client downloads"
+    zh-CN: "客户端下载的基础 URL 或路径"
   config_server_port:
     en: "The port to listen for the config server, used by the easytier-core to connect to"
     zh-CN: "配置服务器的监听端口，用于被 easytier-core 连接"

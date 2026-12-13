@@ -906,16 +906,20 @@ mod tests {
     async fn node_connected_transport_error_is_retryable() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        drop(listener);
         let webhook = WebhookConfig::new(Some(format!("http://{addr}")), None, None, None, None);
 
-        let error = tokio::time::timeout(
-            Duration::from_secs(1),
-            webhook.notify_node_connected(&node_connected_request()),
-        )
+        // Close an accepted connection without a response. On Windows a closed
+        // port can take longer than the test deadline to refuse a connection.
+        let request = node_connected_request();
+        let (_, result) = tokio::time::timeout(Duration::from_secs(1), async {
+            tokio::join!(
+                async { drop(listener.accept().await.unwrap()) },
+                webhook.notify_node_connected(&request),
+            )
+        })
         .await
-        .unwrap()
-        .unwrap_err();
+        .unwrap();
+        let error = result.unwrap_err();
 
         assert!(matches!(error, WebhookDeliveryError::Transport(_)));
         assert!(error.is_retryable());

@@ -165,8 +165,8 @@ impl From<crate::db::entity::blocked_devices::Model> for BlockedDeviceItem {
     }
 }
 
-#[derive(Debug, serde::Serialize)]
-struct ListBlockedDevicesJsonResp {
+#[derive(Debug, Default, serde::Serialize)]
+pub(super) struct ListBlockedDevicesJsonResp {
     blocked: Vec<BlockedDeviceItem>,
 }
 
@@ -207,8 +207,14 @@ struct ListMachineItem {
 }
 
 #[derive(Debug, serde::Deserialize, serde::Serialize)]
-struct ListMachineJsonResp {
+pub(super) struct ListMachineJsonResp {
     machines: Vec<ListMachineItem>,
+}
+
+impl ListMachineJsonResp {
+    pub(super) fn summary(&self) -> super::GetSummaryJsonResp {
+        super::GetSummaryJsonResp::from_count(self.machines.len())
+    }
 }
 
 pub struct NetworkApi;
@@ -305,6 +311,9 @@ impl NetworkApi {
             .invalidate_applied_config_revision(user_id, machine_id)
             .await;
         result.map_err(convert_error)?;
+        client_mgr
+            .events()
+            .notify_runtime_change(user_id, machine_id);
         Ok(Void::default().into())
     }
 
@@ -374,6 +383,9 @@ impl NetworkApi {
             .invalidate_applied_config_revision(user_id, machine_id)
             .await;
         result.map_err(convert_error)?;
+        client_mgr
+            .events()
+            .notify_runtime_change(user_id, machine_id);
         Ok(())
     }
 
@@ -383,12 +395,10 @@ impl NetworkApi {
         Path(machine_id): Path<uuid::Uuid>,
         Query(params): Query<DeleteMachineParams>,
     ) -> Result<StatusCode, HttpHandleError> {
+        let user_id = super::authed_user_id(&auth_session).await?;
+        let block = params.block.unwrap_or(false);
         let deleted = network_service
-            .delete_device(
-                super::authed_user_id(&auth_session).await?,
-                machine_id,
-                params.block.unwrap_or(false),
-            )
+            .delete_device(user_id, machine_id, block)
             .await
             .map_err(super::central_network::convert_error)?;
         if !deleted {
@@ -396,6 +406,11 @@ impl NetworkApi {
                 StatusCode::NOT_FOUND,
                 other_error(format!("device not found: {machine_id}")).into(),
             ));
+        }
+        network_service.db.events.notify_devices(user_id);
+        network_service.db.events.notify_networks(user_id, None);
+        if block {
+            network_service.db.events.notify_blocked(user_id);
         }
         Ok(StatusCode::NO_CONTENT)
     }
@@ -416,12 +431,10 @@ impl NetworkApi {
                 .into(),
             ));
         }
+        let user_id = super::authed_user_id(&auth_session).await?;
         let updated = network_service
             .db
-            .set_device_alias(
-                (super::authed_user_id(&auth_session).await?, machine_id),
-                alias,
-            )
+            .set_device_alias((user_id, machine_id), alias)
             .await
             .map_err(convert_db_error)?;
         if !updated {
@@ -430,6 +443,7 @@ impl NetworkApi {
                 other_error(format!("device not found: {machine_id}")).into(),
             ));
         }
+        network_service.db.events.notify_devices(user_id);
         Ok(StatusCode::NO_CONTENT)
     }
 
@@ -437,15 +451,27 @@ impl NetworkApi {
         auth_session: AuthSession,
         Extension(network_service): Extension<Arc<CentralNetworkService>>,
     ) -> Result<Json<ListBlockedDevicesJsonResp>, HttpHandleError> {
+        Self::query_blocked(
+            &network_service,
+            super::authed_user_id(&auth_session).await?,
+        )
+        .await
+        .map(Json)
+    }
+
+    pub(super) async fn query_blocked(
+        network_service: &CentralNetworkService,
+        user_id: UserIdInDb,
+    ) -> Result<ListBlockedDevicesJsonResp, HttpHandleError> {
         let blocked = network_service
             .db
-            .list_blocked_devices(super::authed_user_id(&auth_session).await?)
+            .list_blocked_devices(user_id)
             .await
             .map_err(convert_db_error)?
             .into_iter()
             .map(BlockedDeviceItem::from)
             .collect();
-        Ok(Json(ListBlockedDevicesJsonResp { blocked }))
+        Ok(ListBlockedDevicesJsonResp { blocked })
     }
 
     async fn handle_unblock_device(
@@ -453,11 +479,13 @@ impl NetworkApi {
         Extension(network_service): Extension<Arc<CentralNetworkService>>,
         Path(machine_id): Path<uuid::Uuid>,
     ) -> Result<StatusCode, HttpHandleError> {
+        let user_id = super::authed_user_id(&auth_session).await?;
         network_service
             .db
-            .unblock_device((super::authed_user_id(&auth_session).await?, machine_id))
+            .unblock_device((user_id, machine_id))
             .await
             .map_err(convert_db_error)?;
+        network_service.db.events.notify_blocked(user_id);
         Ok(StatusCode::NO_CONTENT)
     }
 
@@ -468,7 +496,18 @@ impl NetworkApi {
         Extension(network_service): Extension<Arc<CentralNetworkService>>,
     ) -> Result<Json<ListMachineJsonResp>, HttpHandleError> {
         let user_id = super::authed_user_id(&auth_session).await?;
-        if config.webhook_auth {
+        Self::query_machines(&client_mgr, &network_service, user_id, config.webhook_auth)
+            .await
+            .map(Json)
+    }
+
+    pub(super) async fn query_machines(
+        client_mgr: &crate::client_manager::ClientManager,
+        network_service: &CentralNetworkService,
+        user_id: UserIdInDb,
+        webhook_auth: bool,
+    ) -> Result<ListMachineJsonResp, HttpHandleError> {
+        if webhook_auth {
             let client_urls = client_mgr.list_machine_by_user_id(user_id).await;
             let mut machines = Vec::with_capacity(client_urls.len());
             for client_url in client_urls {
@@ -484,7 +523,7 @@ impl NetworkApi {
                     networks: Vec::new(),
                 });
             }
-            return Ok(Json(ListMachineJsonResp { machines }));
+            return Ok(ListMachineJsonResp { machines });
         }
         let devices = network_service
             .db
@@ -556,7 +595,7 @@ impl NetworkApi {
                 .then_with(|| b.last_seen.cmp(&a.last_seen))
         });
 
-        Ok(Json(ListMachineJsonResp { machines }))
+        Ok(ListMachineJsonResp { machines })
     }
 
     async fn handle_update_network_state(
@@ -588,6 +627,9 @@ impl NetworkApi {
             .invalidate_applied_config_revision(user_id, machine_id)
             .await;
         result.map_err(convert_error)?;
+        client_mgr
+            .events()
+            .notify_runtime_change(user_id, machine_id);
         Ok(())
     }
 
@@ -646,6 +688,9 @@ impl NetworkApi {
             .invalidate_applied_config_revision(user_id, machine_id)
             .await;
         result.map_err(convert_error)?;
+        client_mgr
+            .events()
+            .notify_runtime_change(user_id, machine_id);
         Ok(())
     }
 
@@ -684,7 +729,11 @@ impl NetworkApi {
         client_mgr
             .invalidate_applied_config_revision(user_id, machine_id)
             .await;
-        result.map_err(convert_error)
+        result.map_err(convert_error)?;
+        client_mgr
+            .events()
+            .notify_runtime_change(user_id, machine_id);
+        Ok(())
     }
 
     // --- Token-authenticated machine-scoped handlers (no AuthSession) ---
@@ -713,6 +762,9 @@ impl NetworkApi {
             .invalidate_applied_config_revision(user_id, machine_id)
             .await;
         result.map_err(convert_error)?;
+        client_mgr
+            .events()
+            .notify_runtime_change(user_id, machine_id);
         Ok(Void::default().into())
     }
 
@@ -730,6 +782,9 @@ impl NetworkApi {
             .invalidate_applied_config_revision(user_id, machine_id)
             .await;
         result.map_err(convert_error)?;
+        client_mgr
+            .events()
+            .notify_runtime_change(user_id, machine_id);
         Ok(())
     }
 
@@ -756,6 +811,9 @@ impl NetworkApi {
             )
             .await
             .map_err(Self::convert_managed_config_error)?;
+        client_mgr
+            .events()
+            .notify_runtime_change(user_id, machine_id);
         Ok(StatusCode::NO_CONTENT)
     }
 
@@ -783,6 +841,9 @@ impl NetworkApi {
             )
             .await
             .map_err(Self::convert_managed_config_error)?;
+        client_mgr
+            .events()
+            .notify_runtime_change(user_id, machine_id);
         Ok(StatusCode::NO_CONTENT)
     }
 
